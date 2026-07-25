@@ -210,18 +210,31 @@ export function inferTags(category: string, title: string): string[] {
 // ---------------------------------------------------------------------------
 
 /**
- * Arama sonuçları alakasız ürünler içerebilir ("mouse" araması mouse pad
- * getirir). Başlıkta kategori anahtar kelimesi geçmeyen ürünler elenir.
+ * Aksesuar tuzakları: başlık kategori kelimesini içerse de ürün o değildir.
+ * "laptop çantası" laptop aramasında çıkar ama laptop değildir; fiyatı düşük
+ * olduğu için F/P sıralamasını da bozar.
  */
-export function matchesCategory(category: string, title: string): boolean {
-  const definition = findCategory(category);
-  if (!definition) return true;
+const ACCESSORY_TRAPS =
+  /mouse\s?pad|mousepad|altlık|kılıf|çanta|stand|adaptör|şarj aleti|yedek parça|filtre seti|yedek fırça|askı|tutucu|koruyucu film/i;
 
+/**
+ * Arama sonuçları alakasız ürünler içerebilir ("mouse" araması mouse pad
+ * getirir). Başlıkta plan anahtar kelimelerinden HİÇBİRİ geçmeyen ürünler elenir.
+ *
+ * Anahtar kelimeler artık kodda sabit değil, `CategoryPlan` içinden gelir —
+ * böylece kullanıcının aradığı her ürün için çalışır.
+ *
+ * "En az biri" şartı bilinçli: "deniz gözlüğü" araması "Yüzücü Gözlüğü" da
+ * getirebilir; ikisini de kabul etmek istiyoruz. Katı davranmak (hepsi geçsin)
+ * gerçek sonuçların çoğunu elerdi.
+ */
+export function matchesCategory(keywords: string[], title: string): boolean {
   const normalized = title.toLocaleLowerCase("tr-TR");
 
-  // Aksesuar tuzakları: başlık kategori kelimesini içerse de ürün o değil.
-  const ACCESSORY_TRAPS = /mouse\s?pad|mousepad|altlık|kılıf|çanta|stand|adaptör|kablo|şarj aleti|yedek|filtre|fırça/i;
   if (ACCESSORY_TRAPS.test(normalized)) return false;
 
-  return definition.keywords.some((keyword) => normalized.includes(keyword));
+  // Anahtar kelime yoksa eleme yapma — yanlış eleme, fazladan sonuçtan kötüdür.
+  if (keywords.length === 0) return true;
+
+  return keywords.some((keyword) => normalized.includes(keyword));
 }
