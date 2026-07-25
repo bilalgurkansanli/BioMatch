@@ -47,8 +47,15 @@ export interface ProductQueryResult {
   failures: { marketplace: Marketplace; error: string }[];
 }
 
-/** Tüm pazaryeri aramaları için toplam süre bütçesi. */
-const SCRAPE_BUDGET_MS = 12_000;
+/**
+ * Tüm pazaryeri aramaları için toplam süre bütçesi.
+ *
+ * 6 sn, sağlıklı bir yanıtın (ölçülen: 1,3–2,4 sn) iki katından fazlası ama
+ * kullanıcıyı bekletmeyecek kadar kısa. Önceki 12 sn'lik değer, site
+ * yavaşlatma tuzağına düştüğünde her turu 12 sn bekletiyordu — sohbet için
+ * kabul edilemez. Bütçe aşılırsa mock kataloğa düşülür, sohbet akar.
+ */
+const SCRAPE_BUDGET_MS = 6_000;
 
 /** Üst bütçeye tanınan tolerans (bkz. conversation.ts — kullanıcıya bildirilir). */
 const BUDGET_TOLERANCE = 0.1;
