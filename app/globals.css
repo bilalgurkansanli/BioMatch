@@ -86,3 +86,53 @@ body {
     scrollbar-color: var(--border) transparent;
   }
 }
+
+/*
+ * ---------------------------------------------------------------------------
+ * Animasyonlar
+ * ---------------------------------------------------------------------------
+ * Tailwind utility'si yerine düz CSS: her ikisi de tek bir yerde kullanılıyor
+ * ve keyframe'lerin JIT taramasına takılma riski olmuyor.
+ */
+
+/* Yeni mesaj balonunun aşağıdan yukarı belirmesi. */
+@keyframes bm-message-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* "Yazıyor" göstergesindeki noktaların dalgalanması. */
+@keyframes bm-typing-dot {
+  0%,
+  60%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+
+.animate-message-in {
+  animation: bm-message-in 0.28s ease-out both;
+}
+
+.animate-typing-dot {
+  animation: bm-typing-dot 1.2s ease-in-out infinite;
+}
+
+/* Hareket azaltma tercihine saygı: animasyonlar kapanır, içerik son hâlinde kalır. */
+@media (prefers-reduced-motion: reduce) {
+  .animate-message-in,
+  .animate-typing-dot {
+    animation: none;
+  }
+}
