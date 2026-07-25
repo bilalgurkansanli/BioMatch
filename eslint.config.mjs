@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Prisma tarafından üretilen client — bizim yazdığımız kod değil.
+    "generated/**",
   ]),
 ]);
 

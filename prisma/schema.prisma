@@ -1,0 +1,219 @@
+// ---------------------------------------------------------------------------
+// BioMatch — Veritabanı Şeması
+// ---------------------------------------------------------------------------
+// Hedef: Supabase (PostgreSQL). Prisma 7 kullanıldığı için:
+//   * generator "prisma-client" (yeni varsayılan) ve `output` zorunludur,
+//   * bağlantı URL'leri artık datasource bloğunda değil, `prisma.config.ts`
+//     içinde tanımlanır,
+//   * çalışma zamanında bir driver adapter (@prisma/adapter-pg) gerekir.
+//
+// İsimlendirme: Prisma tarafında camelCase, veritabanı tarafında snake_case
+// (@map / @@map). Böylece Supabase Studio'daki SQL görünümü Postgres
+// konvansiyonlarına uyar.
+// ---------------------------------------------------------------------------
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  // url / directUrl → prisma.config.ts
+}
+
+// ---------------------------------------------------------------------------
+// Enum'lar
+// ---------------------------------------------------------------------------
+
+/// Bir sohbet mesajının sahibi.
+enum MessageRole {
+  USER
+  ASSISTANT
+  /// Sistem talimatları; kullanıcıya gösterilmez ama bağlamı yeniden kurmak
+  /// için saklanır.
+  SYSTEM
+
+  @@map("message_role")
+}
+
+/// Sohbet durum makinesinin (state machine) aşamaları.
+/// Akış: GREETING → PRODUCT_TYPE → PRIORITIES → RECOMMENDATION → COMPLETED
+enum ConversationStage {
+  /// Karşılama. Kullanıcı henüz ne aradığını söylemedi.
+  GREETING
+  /// Ürün kategorisi tespit ediliyor (örn. "mouse", "laptop").
+  PRODUCT_TYPE
+  /// Filtreleme soruları: kullanım amacı, bütçe, öncelik.
+  PRIORITIES
+  /// Ürünler çekildi, F/P skoru hesaplandı, ilk 3 öneri sunuldu.
+  RECOMMENDATION
+  /// Kullanıcı sonucu aldı; oturum arşivlenebilir.
+  COMPLETED
+
+  @@map("conversation_stage")
+}
+
+/// Desteklenen pazaryerleri.
+enum Marketplace {
+  TRENDYOL
+  HEPSIBURADA
+  AMAZON_TR
+
+  @@map("marketplace")
+}
+
+// ---------------------------------------------------------------------------
+// Modeller
+// ---------------------------------------------------------------------------
+
+/// Supabase Auth'taki `auth.users` tablosunun public şemadaki aynası.
+/// `id` alanı `auth.users.id` ile birebir aynı UUID'dir.
+///
+/// Neden ayna tablo? `auth` şeması Supabase tarafından yönetilir. Prisma'da
+/// oraya gerçek bir foreign key tanımlarsak `prisma migrate` Supabase'in kendi
+/// tablolarını yönetmeye çalışır ve migration'lar kırılır. Bunun yerine
+/// Supabase'in standart yaklaşımı kullanılır: `auth.users` üzerinde bir trigger
+/// bu tabloyu senkron tutar (bkz. prisma/sql/001_auth_user_sync.sql).
+model User {
+  /// auth.users.id ile aynı değer. Uygulama tarafında ÜRETİLMEZ.
+  id String @id @db.Uuid
+
+  email     String? @unique
+  fullName  String? @map("full_name")
+  avatarUrl String? @map("avatar_url")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  chatSessions ChatSession[]
+
+  @@map("users")
+}
+
+/// Tek bir sohbet oturumu. Durum makinesinin kalıcı hâli burada tutulur;
+/// böylece kullanıcı sayfayı yenilese de akış kaldığı yerden devam eder.
+model ChatSession {
+  id String @id @default(uuid(7)) @db.Uuid
+
+  /// Anonim oturumlarda null olur. Kullanıcı giriş yaptığında mevcut oturum
+  /// kendisine bağlanabilir (claim). Kullanıcı silinirse oturumları da silinir.
+  userId String? @map("user_id") @db.Uuid
+
+  /// İlk kullanıcı mesajından üretilen kısa başlık (geçmiş listesinde gösterilir).
+  title String?
+
+  /// Durum makinesinin bulunduğu aşama.
+  stage ConversationStage @default(GREETING)
+
+  /// Tespit edilen normalize kategori anahtarı (örn. "mouse").
+  /// ProductCache.category ile aynı sözlüğü kullanır.
+  productCategory String? @map("product_category")
+
+  /// Kullanıcının belirttiği bütçe aralığı (TL). Tek bir üst sınır verildiyse
+  /// yalnızca budgetMax dolar.
+  budgetMin Decimal? @map("budget_min") @db.Decimal(12, 2)
+  budgetMax Decimal? @map("budget_max") @db.Decimal(12, 2)
+
+  /// Kategoriye göre değişen serbest kriterler. Sabit bir kolona terfi etmeyen
+  /// her şey burada durur:
+  ///   { "usage": "gaming", "wireless": true, "priority": "performance" }
+  /// Kategori sayısı arttıkça şema değiştirmeden genişleyebilmek için JSONB.
+  preferences Json? @db.JsonB
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  user     User?     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages Message[]
+
+  /// "Kullanıcının son sohbetleri" sorgusu için kapsayıcı indeks.
+  @@index([userId, updatedAt(sort: Desc)])
+  @@map("chat_sessions")
+}
+
+/// Sohbetteki tek bir mesaj. Tam geçmiş saklanır: hem arayüzü yeniden çizmek
+/// hem de LLM'e bağlam göndermek için aynı kayıtlar kullanılır.
+model Message {
+  id String @id @default(uuid(7)) @db.Uuid
+
+  sessionId String @map("session_id") @db.Uuid
+
+  role    MessageRole
+  content String      @db.Text
+
+  /// Asistan mesajı ürün önerisi içeriyorsa, önerilen ürünler ve o an
+  /// hesaplanan skorlar burada dondurulur:
+  ///   { "recommendations": [{ "productId": "...", "fpScore": 0.87, "rank": 1 }] }
+  ///
+  /// Neden ayrı bir Recommendation tablosu değil? Bir öneri seti her zaman tek
+  /// bir mesaja aittir, mesajdan bağımsız sorgulanmaz ve fiyatlar değiştiğinde
+  /// geçmişteki önerinin o anki hâlini koruması gerekir. JSONB bu üç ihtiyacı
+  /// da tek kayıtta karşılar.
+  metadata Json? @db.JsonB
+
+  /// Maliyet takibi için LLM token sayısı (yalnızca ASSISTANT mesajlarında).
+  tokenCount Int? @map("token_count")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  session ChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  /// Bir oturumun mesajlarını kronolojik çekmek için.
+  @@index([sessionId, createdAt])
+  @@map("messages")
+}
+
+/// Pazaryerlerinden çekilen ürün verisinin önbelleği.
+///
+/// Amaç: her sohbet turunda Trendyol/Hepsiburada/Amazon'a gitmemek. Kayıtlar
+/// `expiresAt` ile TTL'lenir; süresi geçenler yeniden çekilir.
+///
+/// Not: F/P skoru bilerek burada SAKLANMAZ. Skor, aday ürün kümesi içinde
+/// normalizasyonla hesaplanır (bkz. Adım 4) — yani aynı ürün farklı bir
+/// karşılaştırma setinde farklı skor alır. Kümeden bağımsız bir skoru
+/// önbelleğe yazmak yanıltıcı olurdu.
+model ProductCache {
+  id String @id @default(uuid(7)) @db.Uuid
+
+  marketplace Marketplace
+  /// Pazaryerinin kendi ürün kimliği. `marketplace` ile birlikte tekildir;
+  /// upsert'in doğal anahtarı budur.
+  externalId String @map("external_id")
+
+  name  String
+  brand String?
+
+  /// Normalize kategori anahtarı (örn. "mouse"). ChatSession.productCategory
+  /// ile aynı sözlükten gelir.
+  category String
+
+  imageUrl String? @map("image_url")
+  /// Kullanıcıyı doğrudan satın alma sayfasına götüren link.
+  productUrl String @map("product_url")
+
+  price Decimal @db.Decimal(12, 2)
+  /// ISO 4217. Şimdilik her zaman "TRY"; ileride yurt dışı satıcılar için.
+  currency String @default("TRY") @db.Char(3)
+
+  /// 0.0 – 5.0 arası ortalama puan. Puanı olmayan yeni ürünlerde null.
+  rating      Decimal? @db.Decimal(2, 1)
+  reviewCount Int      @default(0) @map("review_count")
+
+  /// Kategoriye özel teknik özellikler: { "dpi": 26000, "weight_g": 63 }
+  specs Json? @db.JsonB
+
+  inStock Boolean @default(true) @map("in_stock")
+
+  fetchedAt DateTime @default(now()) @map("fetched_at") @db.Timestamptz(6)
+  /// Bu tarihten sonra kayıt bayat sayılır ve yeniden çekilir.
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
+
+  /// Aynı ürünün aynı pazaryerinde iki kez kaydedilmesini engeller.
+  @@unique([marketplace, externalId])
+  /// "Şu kategoride, şu bütçe aralığındaki ürünler" sorgusu için.
+  @@index([category, price])
+  /// Bayat kayıtları toplu temizlemek için.
+  @@index([expiresAt])
+  @@map("product_cache")
+}
