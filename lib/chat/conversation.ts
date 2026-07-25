@@ -1,11 +1,7 @@
-import {
-  findCategory,
-  type CategoryQuestion,
-  CATEGORIES,
-} from "@/lib/products/catalog";
 import { formatPrice } from "@/lib/utils";
 import type { ConversationStage, RecommendedProduct } from "@/types/chat";
 
+import type { CategoryPlan, PlanQuestion } from "./plan";
 import type { Understanding } from "./understand";
 
 /**
@@ -14,33 +10,36 @@ import type { Understanding } from "./understand";
  * ---------------------------------------------------------------------------
  * Akış tek bir kurala indirgenmiştir: "eksik olan ilk bilgiyi sor."
  *
- *   kategori yok            -> PRODUCT_TYPE   (ne arıyorsun?)
- *   kategori sorusu eksik   -> PRIORITIES     (oyun mu ofis mi? kablosuz mu?)
+ *   ürün yok                -> PRODUCT_TYPE   (ne arıyorsun?)
+ *   plan sorusu eksik       -> PRIORITIES     (kategoriye özel sorular)
  *   öncelik eksik           -> PRIORITIES     (bütçe mi performans mı?)
  *   bütçe eksik             -> PRIORITIES     (ne kadar ayırıyorsun?)
  *   hepsi tamam             -> RECOMMENDATION (ürünleri getir, skorla, öner)
  *
- * Bu sayede aşama, durumun kendisinden TÜRETİLİR; ayrıca saklanan bir aşama
- * değişkeninin gerçekle tutarsız kalma riski yoktur.
+ * Aşama durumdan TÜRETİLİR; saklanan bir aşama değişkeninin gerçekle tutarsız
+ * kalma riski yoktur.
  *
- * Asistanın metinleri bilinçli olarak şablondur, LLM üretimi değildir:
- * sorular deterministik, hızlı ve test edilebilir olmalı. LLM yalnızca
- * kullanıcıyı ANLAMAK için kullanılır (bkz. lib/chat/understand.ts).
+ * Kategoriye özel sorular artık kodda sabit değil — `CategoryPlan` içinde
+ * gelir (küratörlü ya da LLM üretimi, bkz. plan.ts). Asistanın metinleri
+ * yine şablondur: sorular deterministik ve test edilebilir olmalı.
  * ---------------------------------------------------------------------------
  */
 
 /** Sohbetin kalıcı hâli — `ChatSession` satırının uygulama içi karşılığı. */
 export interface ConversationState {
   id: string;
+  /** Normalize kategori anahtarı ("deniz-gozlugu"). */
   productCategory: string | null;
+  /** Kategoriye ait plan: etiket, arama terimi, sorular. */
+  plan: CategoryPlan | null;
   budgetMin: number | null;
   budgetMax: number | null;
-  /** Kategori sorularının cevapları + "priority" ve "budget" anahtarları. */
+  /** Plan sorularının cevapları + "priority" ve "budget" anahtarları. */
   preferences: Record<string, string>;
 }
 
 /** Her kategoride sorulan ortak öncelik sorusu. */
-const PRIORITY_QUESTION: CategoryQuestion = {
+const PRIORITY_QUESTION: PlanQuestion = {
   id: "priority",
   prompt: "Seçerken hangisi senin için daha ağır basıyor?",
   options: [
@@ -54,16 +53,22 @@ const PRIORITY_QUESTION: CategoryQuestion = {
  * Bütçe sorusu. Serbest metinle de cevaplanabildiği için seçenekler yalnızca
  * hızlı yanıt olarak sunulur; asıl çözümleme `understand()` içinde yapılır.
  */
-const BUDGET_QUESTION: CategoryQuestion = {
+const BUDGET_QUESTION: PlanQuestion = {
   id: "budget",
   prompt: "Bütçen ne kadar? Rakam yazabilirsin (örn. 2500 TL).",
   options: [{ label: "Bütçem esnek, farketmez", value: "any" }],
 };
 
-/** Kategori sorulurken sunulan hızlı yanıtlar. */
-const CATEGORY_QUICK_REPLIES = CATEGORIES.map(
-  (category) => `${category.label} arıyorum`,
-);
+/**
+ * Kategori sorulurken gösterilen ÖRNEKLER — kısıtlama değil.
+ * Kullanıcı bunların dışında her ürünü arayabilir.
+ */
+const CATEGORY_EXAMPLES = [
+  "Kablosuz kulaklık",
+  "Deniz gözlüğü",
+  "Robot süpürge",
+  "Kamp sandalyesi",
+];
 
 // ---------------------------------------------------------------------------
 // Durum sorguları
@@ -71,17 +76,12 @@ const CATEGORY_QUICK_REPLIES = CATEGORIES.map(
 
 /**
  * Cevaplanmayı bekleyen ilk soruyu döndürür; hepsi cevaplandıysa null.
- * Sıra: kategoriye özel sorular -> öncelik -> bütçe.
+ * Sıra: plana özel sorular -> öncelik -> bütçe.
  */
-export function pendingQuestion(
-  state: ConversationState,
-): CategoryQuestion | null {
-  if (!state.productCategory) return null;
+export function pendingQuestion(state: ConversationState): PlanQuestion | null {
+  if (!state.plan) return null;
 
-  const category = findCategory(state.productCategory);
-  if (!category) return null;
-
-  for (const question of category.questions) {
+  for (const question of state.plan.questions) {
     if (!state.preferences[question.id]) return question;
   }
 
@@ -98,23 +98,16 @@ export function pendingQuestion(
 }
 
 /**
- * `preferences` içinden YALNIZCA ürün etiketleriyle eşleşebilecek anahtarları
- * süzer.
+ * `preferences` içinden YALNIZCA ürün filtresi olabilecek anahtarları süzer.
  *
- * Bu bag aynı zamanda "priority" ve "budget" gibi akış kontrol değerlerini de
- * taşır; bunlar hiçbir ürünün etiketi değildir. Filtreye olduğu gibi
- * verildiğinde tüm ürünleri elerlerdi.
+ * Bu bag "priority" ve "budget" gibi akış kontrol değerlerini de taşır; bunlar
+ * hiçbir ürünün etiketi değildir ve filtreye verilirse tüm ürünleri elerler.
  */
-export function productFilters(
-  state: ConversationState,
-): Record<string, string> {
-  if (!state.productCategory) return {};
-
-  const category = findCategory(state.productCategory);
-  if (!category) return {};
+export function productFilters(state: ConversationState): Record<string, string> {
+  if (!state.plan) return {};
 
   const filters: Record<string, string> = {};
-  for (const question of category.questions) {
+  for (const question of state.plan.questions) {
     const answer = state.preferences[question.id];
     if (answer) filters[question.id] = answer;
   }
@@ -124,7 +117,7 @@ export function productFilters(
 
 /** Aşamayı durumdan türetir. */
 export function stageFor(state: ConversationState): ConversationStage {
-  if (!state.productCategory) return "PRODUCT_TYPE";
+  if (!state.plan) return "PRODUCT_TYPE";
   return pendingQuestion(state) ? "PRIORITIES" : "RECOMMENDATION";
 }
 
@@ -135,21 +128,22 @@ export function stageFor(state: ConversationState): ConversationStage {
 /**
  * Çıkarım sonucunu duruma uygular ve YENİ bir durum nesnesi döndürür.
  *
- * @param asked Bu mesaj gönderilmeden önce kullanıcıya sorulmuş olan soru.
+ * @param asked    Bu mesaj gönderilmeden önce sorulmuş olan soru.
+ * @param newPlan  Kategori değiştiyse yeni plan (route tarafından üretilir);
+ *                 değişmediyse null.
  */
 export function applyUnderstanding(
   state: ConversationState,
   understanding: Understanding,
-  asked: CategoryQuestion | null,
+  asked: PlanQuestion | null,
+  newPlan: CategoryPlan | null,
 ): ConversationState {
   const preferences = { ...state.preferences };
 
-  // Bekleyen sorunun cevabı geldiyse kaydet.
   if (asked && understanding.answer) {
     preferences[asked.id] = understanding.answer;
   }
 
-  // Kullanıcı bütçe sınırı olmadığını söylediyse bütçe sorusunu kapat.
   if (understanding.budgetIrrelevant) {
     preferences[BUDGET_QUESTION.id] = "any";
   }
@@ -159,9 +153,8 @@ export function applyUnderstanding(
    * kategoriye ait cevaplar geçersizdir — yalnızca kategoriden bağımsız
    * alanlar (öncelik, bütçe) taşınır.
    */
-  const nextCategory = understanding.category ?? state.productCategory;
   const categoryChanged =
-    nextCategory !== null && nextCategory !== state.productCategory;
+    newPlan !== null && newPlan.key !== state.productCategory;
 
   const carriedPreferences = categoryChanged
     ? Object.fromEntries(
@@ -173,7 +166,8 @@ export function applyUnderstanding(
 
   return {
     id: state.id,
-    productCategory: nextCategory,
+    productCategory: newPlan ? newPlan.key : state.productCategory,
+    plan: newPlan ?? state.plan,
     budgetMin: understanding.budgetMin ?? state.budgetMin,
     budgetMax: understanding.budgetMax ?? state.budgetMax,
     preferences: carriedPreferences,
@@ -185,10 +179,9 @@ export function applyUnderstanding(
 // ---------------------------------------------------------------------------
 
 /**
- * Kategori sorulduğunda gösterilen mesaj.
+ * Ürün sorulduğunda gösterilen mesaj.
  *
- * @param failedToUnderstand Kullanıcı bir şey yazdı ama kategori çözülemediyse
- *   true. Sohbet sıfırlandığında false olmalı — orada anlaşılmayan bir şey yok.
+ * @param failedToUnderstand Kullanıcı bir şey yazdı ama ürün çözülemediyse true.
  */
 export function categoryPrompt(failedToUnderstand: boolean): {
   content: string;
@@ -196,32 +189,48 @@ export function categoryPrompt(failedToUnderstand: boolean): {
 } {
   return {
     content: failedToUnderstand
-      ? "Ne aradığını tam çözemedim. Şu an şu kategorilerde yardımcı olabiliyorum:"
-      : "Tabii, baştan başlayalım. Hangi ürünü arıyorsun?",
-    quickReplies: CATEGORY_QUICK_REPLIES,
+      ? "Ne aradığını tam çözemedim. Ürün adını yazar mısın? Örneğin:"
+      : "Hangi ürünü arıyorsun? Ürün adını yazman yeterli.",
+    quickReplies: CATEGORY_EXAMPLES,
+  };
+}
+
+/** Konu dışı mesajlara verilen yanıt — rol sınırını nazikçe hatırlatır. */
+export function offTopicMessage(): { content: string; quickReplies: string[] } {
+  return {
+    content:
+      "Ben yalnızca alışveriş konusunda yardımcı olabiliyorum: ürün bulup " +
+      "fiyat/performans karşılaştırması yapıyorum.\n\n" +
+      "Aradığın bir ürün varsa adını yazman yeterli.",
+    quickReplies: CATEGORY_EXAMPLES,
+  };
+}
+
+/** Yasa dışı/zararlı ürün taleplerine verilen yanıt. */
+export function disallowedMessage(): { content: string; quickReplies: string[] } {
+  return {
+    content:
+      "Bu ürün için yardımcı olamam. Yasal olarak satılabilen ürünlerde " +
+      "elimden geleni yaparım.",
+    quickReplies: CATEGORY_EXAMPLES,
   };
 }
 
 /** Bekleyen soruyu mesaja çevirir. */
 export function questionMessage(
   state: ConversationState,
-  question: CategoryQuestion,
+  question: PlanQuestion,
 ): { content: string; quickReplies: string[] } {
-  const category = state.productCategory
-    ? findCategory(state.productCategory)
-    : undefined;
+  const plan = state.plan;
 
   // İlk soruyu sorarken kategoriyi teyit et; kullanıcı yanlış anlaşılmayı
   // hemen fark etsin.
   const isFirstQuestion =
-    category !== undefined &&
-    category.questions.length > 0 &&
-    question.id === category.questions[0].id;
+    plan !== null &&
+    plan.questions.length > 0 &&
+    question.id === plan.questions[0].id;
 
-  const prefix =
-    isFirstQuestion && category
-      ? `Harika, ${category.label} bakıyoruz. `
-      : "";
+  const prefix = isFirstQuestion && plan ? `Harika, ${plan.label} bakıyoruz. ` : "";
 
   return {
     content: `${prefix}${question.prompt}`,
@@ -229,7 +238,7 @@ export function questionMessage(
   };
 }
 
-/** Bütçe özetini insan diline çevirir ("1.000,00 ₺ – 2.000,00 ₺ arası"). */
+/** Bütçe özetini insan diline çevirir. */
 function describeBudget(state: ConversationState): string | null {
   const { budgetMin, budgetMax } = state;
 
@@ -241,27 +250,20 @@ function describeBudget(state: ConversationState): string | null {
   return null;
 }
 
-/**
- * Tavsiye mesajını kurar.
- *
- * @param relaxed Filtrenin gevşetilip gevşetilmediği (bkz. `fetchProducts`).
- */
+/** Tavsiye mesajını kurar. */
 export function recommendationMessage(
   state: ConversationState,
   recommendations: RecommendedProduct[],
   relaxed: "none" | "preferences" | "budget",
 ): { content: string; quickReplies: string[] } {
-  const category = state.productCategory
-    ? findCategory(state.productCategory)
-    : undefined;
-  const label = category?.label ?? "ürün";
+  const label = state.plan?.label ?? "ürün";
 
   if (recommendations.length === 0) {
     return {
       content:
         `Bu kriterlere uyan ${label} bulamadım. Bütçeyi biraz esnetmeyi veya ` +
         `tercihleri değiştirmeyi dener misin?`,
-      quickReplies: ["Bütçemi artırayım", "Baştan başlayalım"],
+      quickReplies: ["Bütçemi artırayım", "Başka ürün arayayım"],
     };
   }
 
@@ -290,9 +292,9 @@ export function recommendationMessage(
   }
 
   /**
-   * `fetchProducts` üst bütçeye küçük bir tolerans tanır (bkz. BUDGET_TOLERANCE).
-   * Bundan yararlanan bir ürün listeye girdiyse bunu söylemek zorundayız —
-   * aksi halde kullanıcı "3.000 TL altı" isteyip 3.149 TL'lik ürün görür.
+   * `fetchProducts` üst bütçeye küçük bir tolerans tanır. Bundan yararlanan bir
+   * ürün listeye girdiyse bunu söylemek zorundayız — aksi halde kullanıcı
+   * "3.000 TL altı" isteyip 3.149 TL'lik ürün görür.
    */
   const overBudget =
     state.budgetMax !== null &&
@@ -331,11 +333,12 @@ export function isResetRequest(message: string): boolean {
   );
 }
 
-/** Sohbeti kategori seçimine döndürür; öncelik ve bütçe de temizlenir. */
+/** Sohbeti ürün seçimine döndürür. */
 export function resetState(state: ConversationState): ConversationState {
   return {
     id: state.id,
     productCategory: null,
+    plan: null,
     budgetMin: null,
     budgetMax: null,
     preferences: {},
@@ -346,9 +349,6 @@ export function resetState(state: ConversationState): ConversationState {
  * Tavsiye verildikten sonraki iyileştirme isteklerini uygular
  * ("daha ucuzları göster", "bütçemi artırayım").
  *
- * Bu istekler bekleyen bir soruya cevap olmadığı için `understand()` tarafından
- * yakalanmaz; burada ayrıca ele alınır.
- *
  * @returns Durum değiştiyse yeni durum, aksi halde null.
  */
 export function applyRefinement(
@@ -357,7 +357,6 @@ export function applyRefinement(
 ): ConversationState | null {
   const text = message.toLocaleLowerCase("tr-TR");
 
-  // "Daha ucuz" -> ağırlığı fiyata kaydır.
   if (/daha ucuz|daha uygun|ucuzlar/.test(text)) {
     return {
       ...state,
@@ -365,7 +364,6 @@ export function applyRefinement(
     };
   }
 
-  // "Bütçemi artırayım" -> bütçeyi sıfırla, soru yeniden sorulsun.
   if (/bütçemi artır|butcemi artir|bütçeyi artır|butceyi artir/.test(text)) {
     const preferences = { ...state.preferences };
     delete preferences[BUDGET_QUESTION.id];

@@ -2,6 +2,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import type { ChatMessage, ConversationStage } from "@/types/chat";
 
 import type { ConversationState } from "./conversation";
+import type { CategoryPlan } from "./plan";
 
 /**
  * ---------------------------------------------------------------------------
@@ -39,6 +40,7 @@ function emptyState(id: string): ConversationState {
   return {
     id,
     productCategory: null,
+    plan: null,
     budgetMin: null,
     budgetMax: null,
     preferences: {},
@@ -51,14 +53,65 @@ function deriveTitle(message: string): string {
   return trimmed.length > 60 ? `${trimmed.slice(0, 57)}...` : trimmed;
 }
 
-/** JSON'dan okunan `preferences` alanını güvenle string sözlüğüne çevirir. */
-function toPreferences(value: unknown): Record<string, string> {
+/**
+ * `preferences` JSONB kolonunun saklama şekli.
+ *
+ * Plan (kategoriye özel sorular) da buraya konur: `ChatSession` şemasına yeni
+ * bir kolon eklemek migration gerektirirdi, oysa bu alan zaten şemasız JSONB.
+ */
+interface StoredPreferences {
+  answers: Record<string, string>;
+  plan: CategoryPlan | null;
+}
+
+/** Yalnızca string değerleri geçirir. */
+function toStringRecord(value: unknown): Record<string, string> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
 
   return Object.fromEntries(
     Object.entries(value as Record<string, unknown>)
       .filter(([, entry]) => typeof entry === "string")
       .map(([key, entry]) => [key, entry as string]),
+  );
+}
+
+/**
+ * JSONB'den okunan değeri güvenle çözer.
+ *
+ * Eski satırlar düz sözlük biçiminde ({ usage: "gaming" }); yeni satırlar
+ * { answers, plan } biçiminde. İkisi de desteklenir — eski oturumlar
+ * bozulmadan çalışmaya devam eder.
+ */
+function toStoredPreferences(value: unknown): StoredPreferences {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return { answers: {}, plan: null };
+  }
+
+  const record = value as Record<string, unknown>;
+
+  // Yeni biçim
+  if ("answers" in record) {
+    return {
+      answers: toStringRecord(record.answers),
+      plan: isCategoryPlan(record.plan) ? record.plan : null,
+    };
+  }
+
+  // Eski biçim: düz sözlük, plan yok
+  return { answers: toStringRecord(record), plan: null };
+}
+
+/** Plan nesnesinin beklenen şekli taşıdığını doğrular. */
+function isCategoryPlan(value: unknown): value is CategoryPlan {
+  if (!value || typeof value !== "object") return false;
+
+  const plan = value as Partial<CategoryPlan>;
+  return (
+    typeof plan.key === "string" &&
+    typeof plan.label === "string" &&
+    typeof plan.searchTerm === "string" &&
+    Array.isArray(plan.keywords) &&
+    Array.isArray(plan.questions)
   );
 }
 
@@ -146,12 +199,15 @@ const prismaStore: ChatStore = {
 
     if (!session) return null;
 
+    const stored = toStoredPreferences(session.preferences);
+
     return {
       id: session.id,
       productCategory: session.productCategory,
+      plan: stored.plan,
       budgetMin: toNumber(session.budgetMin),
       budgetMax: toNumber(session.budgetMax),
-      preferences: toPreferences(session.preferences),
+      preferences: stored.answers,
     };
   },
 
@@ -175,7 +231,12 @@ const prismaStore: ChatStore = {
           productCategory: state.productCategory,
           budgetMin: state.budgetMin,
           budgetMax: state.budgetMax,
-          preferences: state.preferences,
+          // Plan da JSONB'ye yazılır; oturum yeniden yüklendiğinde sorular
+          // kaybolmasın (yoksa her yenilemede LLM'e tekrar gitmek gerekirdi).
+          preferences: {
+            answers: state.preferences,
+            plan: state.plan,
+          } as unknown as Prisma.InputJsonValue,
           title: existing?.title ?? deriveTitle(userMessage),
         },
       }),

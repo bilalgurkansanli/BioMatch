@@ -1,6 +1,8 @@
 import { after } from "next/server";
 
-import { CATALOG, findCategory, type CatalogProduct } from "./catalog";
+import type { CategoryPlan } from "@/lib/chat/plan";
+
+import { CATALOG, type CatalogProduct } from "./catalog";
 import {
   persistToProductCache,
   readSearchCache,
@@ -30,10 +32,11 @@ import type { Marketplace } from "@/types/chat";
  */
 
 export interface ProductQuery {
-  category: string;
+  /** Kategori planı: etiket, arama terimi, anahtar kelimeler, sorular. */
+  plan: CategoryPlan;
   budgetMin?: number | null;
   budgetMax?: number | null;
-  /** Kategori sorularının cevapları: { usage: "gaming", connection: "wireless" } */
+  /** Plan sorularının cevapları: { usage: "gaming", connection: "wireless" } */
   preferences?: Record<string, string>;
 }
 
@@ -115,15 +118,12 @@ function matchesBudget(
 function matchesPreferences(
   product: CatalogProduct,
   preferences: Record<string, string>,
-  category: string,
+  plan: CategoryPlan,
 ): boolean {
-  const definition = findCategory(category);
-  if (!definition) return true;
-
   for (const [questionId, wanted] of Object.entries(preferences)) {
     if (!wanted || wanted === "any") continue;
 
-    const question = definition.questions.find((q) => q.id === questionId);
+    const question = plan.questions.find((q) => q.id === questionId);
     if (!question) continue;
 
     const dimensionValues = question.options
@@ -151,18 +151,23 @@ function matchesPreferences(
  * Kategoriye ait aday ürün havuzunu döndürür: önbellek -> canlı -> mock.
  */
 async function buildPool(
-  category: string,
+  plan: CategoryPlan,
   preferences: Record<string, string>,
 ): Promise<Pick<ProductQueryResult, "products" | "source" | "failures">> {
-  const searchQuery = buildSearchQuery(category, preferences);
-  const key = cacheKey(category, searchQuery);
+  const searchQuery = buildSearchQuery(plan, preferences);
+  const key = cacheKey(plan.key, searchQuery);
 
   const cached = readSearchCache(key);
   if (cached) {
     return { products: cached, source: "cache", failures: [] };
   }
 
-  const mockPool = CATALOG.filter((product) => product.category === category);
+  /**
+   * Mock katalog yalnızca küratörlü dört kategoriyi kapsar. Kullanıcı başka
+   * bir ürün aradıysa yedek havuz boştur — bu doğru davranış: uydurma ürün
+   * göstermektense "bulamadım" demek gerekir.
+   */
+  const mockPool = CATALOG.filter((product) => product.category === plan.key);
 
   if (!isScrapingEnabled()) {
     return { products: mockPool, source: "mock", failures: [] };
@@ -192,8 +197,8 @@ async function buildPool(
     const products = results
       .flatMap((result) => result.products)
       // Arama motoru alakasız ürün getirebilir (mouse pad, kılıf, çanta).
-      .filter((scraped) => matchesCategory(category, scraped.name))
-      .map((scraped) => normalize(scraped, category));
+      .filter((scraped) => matchesCategory(plan.keywords, scraped.name))
+      .map((scraped) => normalize(scraped, plan.key));
 
     if (products.length === 0) {
       // Hepsi başarısız ya da hiç sonuç yok: mock veriyle devam et.
@@ -229,14 +234,14 @@ export async function fetchProducts(
   query: ProductQuery,
 ): Promise<ProductQueryResult> {
   const preferences = query.preferences ?? {};
-  const pool = await buildPool(query.category, preferences);
+  const pool = await buildPool(query.plan, preferences);
 
   const available = pool.products.filter((product) => product.inStock);
 
   const strict = available.filter(
     (product) =>
       matchesBudget(product, query.budgetMin, query.budgetMax) &&
-      matchesPreferences(product, preferences, query.category),
+      matchesPreferences(product, preferences, query.plan),
   );
   if (strict.length > 0) {
     return { ...pool, products: strict, relaxed: "none" };
