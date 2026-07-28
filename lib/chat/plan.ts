@@ -5,9 +5,15 @@ import { z } from "zod";
 import { findCategory } from "@/lib/products/catalog";
 
 import {
+  classifyApiKeyFailure,
+  describeApiError,
+  type ApiKeyFailure,
+} from "./api-key";
+import {
   SYSTEM_IDENTITY,
   USER_TEXT_CLOSE,
   USER_TEXT_OPEN,
+  hasForeignLetters,
   isDisallowedCategory,
   sanitizeModelText,
   sanitizeUserText,
@@ -38,6 +44,19 @@ export interface PlanQuestion {
   /** `preferences` içindeki anahtar. Yalnızca [a-z0-9_] içerir. */
   id: string;
   prompt: string;
+  /**
+   * Terimleri açıklayan tek satır. YALNIZCA gerektiğinde dolar.
+   *
+   * Sebep: kullanıcı "camlı mı numaralı mı?" sorusuyla karşılaşınca "onlar ne
+   * demek?" diye sormak zorunda kalıyordu — bir tur kaybı ve akışın kopması.
+   * Bilmediği bir terimle karşılaşan kullanıcı ya soruyor ya rastgele
+   * seçiyor; ikisi de kötü.
+   *
+   * HER SORUYA KONMAZ. "Nerede kullanacaksın? Yüzme / Dalış / Çocuk" apaçık;
+   * oraya açıklama koymak metni şişirir ve kullanıcıyı aptal yerine koyar.
+   * Ölçüt: seçenekler ürünü tanımayan birine bir şey ifade ediyor mu?
+   */
+  hint?: string;
   options: { label: string; value: string }[];
 }
 
@@ -60,9 +79,25 @@ export interface CategoryPlan {
 
 const MODEL = "claude-haiku-4-5";
 
-/** Üretilen soru ve seçenek sayısı sınırları. */
-const MAX_QUESTIONS = 2;
+/**
+ * Üretilen soru ve seçenek sayısı sınırları.
+ *
+ * 2'den 4'e çıkarıldı: iki soru kapsamı yeterince daraltmıyordu. Mouse'ta
+ * Hz, deniz gözlüğünde cam tipi gibi seçimi gerçekten belirleyen özellikler
+ * hiç sorulmuyordu.
+ *
+ * Sınır yine de var ve düşük: her soru bir tur, her tur terk edilme riski.
+ * Bütçe sorusu bunlara EKLENİR — 4 soru pratikte 5 turluk bir akış demek.
+ */
+const MAX_QUESTIONS = 4;
 const MAX_OPTIONS = 4;
+
+/**
+ * Açıklama satırının üst sınırı. Sorunun kendisinden (120) uzun olabilir —
+ * terimi anlatmak soruyu sormaktan daha fazla kelime ister — ama paragraf
+ * olmamalı; amaç bir cümlelik netlik.
+ */
+const MAX_HINT_LENGTH = 160;
 
 // ---------------------------------------------------------------------------
 // Şema
@@ -89,8 +124,12 @@ const PlanSchema = z.object({
   keywords: z
     .array(z.string())
     .describe(
-      "Ürün başlığında geçmesi beklenen 1-3 ayırt edici kelime. " +
-        "Alakasız sonuçları elemek için kullanılır. Örn: ['gözlük', 'deniz'].",
+      "Ürün başlığında geçmesi beklenen 1-3 ayırt edici TEK kelime. " +
+        "Alakasız sonuçları elemek için kullanılır. Örn: ['gözlük', 'deniz']. " +
+        "ÖBEK YAZMA: 'deniz gözlüğü' değil 'gözlük'. Çok kelimeli anahtarda " +
+        "kelimelerin HEPSİ aranır ve gerçek ürünlerin çoğu elenir — " +
+        "'Cressi Planet Yüzücü Gözlüğü' başlığında 'deniz' geçmez. " +
+        "En GENEL adı seç; daraltmayı sistem başka yerde yapıyor.",
     ),
   questions: z
     .array(
@@ -99,6 +138,18 @@ const PlanSchema = z.object({
           .string()
           .describe("Kısa İngilizce anahtar, yalnızca küçük harf: 'usage', 'size'."),
         prompt: z.string().describe("Kullanıcıya sorulacak kısa Türkçe soru."),
+        hint: z
+          .string()
+          .nullable()
+          .describe(
+            "Seçenekler ürünü bilmeyen birine bir şey ifade etmiyorsa, " +
+              "terimleri açıklayan TEK kısa cümle. Örn. cam tipi sorusunda: " +
+              "'Numaralı cam gözlük numarası olanlar için; standart cam " +
+              "herkese uyar.' Hz sorusunda: 'Hz, mouse'un saniyede kaç kez " +
+              "konum bildirdiğidir; yüksek olan oyunda daha akıcıdır.' " +
+              "Seçenekler apaçıksa (Yüzme / Dalış / Çocuk) null bırak — " +
+              "gereksiz açıklama metni şişirir.",
+          ),
         options: z
           .array(
             z.object({
@@ -112,7 +163,7 @@ const PlanSchema = z.object({
       }),
     )
     .describe(
-      "Bu ürünü seçerken gerçekten fark yaratan EN FAZLA 2 soru. " +
+      "Bu ürünü seçerken gerçekten fark yaratan EN FAZLA 4 soru. " +
         "Bütçe SORMA, o ayrıca soruluyor. Fiyat/kalite önceliği de SORMA.",
     ),
 });
@@ -120,16 +171,46 @@ const PlanSchema = z.object({
 const PLAN_PROMPT = `Görevin: verilen ürün kategorisi için alışveriş asistanının
 soracağı filtreleme sorularını üretmek.
 
-İyi soru: seçimi gerçekten daraltır ve pazaryeri aramasında karşılığı vardır.
-  "deniz gözlüğü" -> kullanım (yüzme/dalış/çocuk), camlı mı numaralı mı
-  "kamp sandalyesi" -> taşınabilirlik, kapasite
-Kötü soru: cevabı ürün sayfasında olmayan, öznel ya da çok teknik sorular.
+EN ÖNEMLİ ÖLÇÜT — seçenekler ÜRÜN ADINDA geçmeli:
+Sistem, kullanıcının cevabını ürün ADIYLA karşılaştırarak eleme yapıyor.
+Seçenek etiketin ürün adlarında geçen bir kelimeyse soru işe yarar; geçmiyorsa
+kullanıcı cevaplar ama hiçbir şey değişmez — bu en kötü durumdur, çünkü ona
+sorup cevabını yok saymış oluruz.
+
+  İYİ:  "kulak üstü / kulak içi"   -> başlıklarda aynen yazıyor
+        "numaralı / standart cam"  -> "Numaralı Yüzme Gözlüğü" diye geçiyor
+        "çocuk / yetişkin"         -> "Çocuk Yüzücü Gözlüğü" diye geçiyor
+        "kablosuz / kablolu"       -> "Kablosuz Oyuncu Mouse" diye geçiyor
+        "buğu önleyici"            -> "Buğu Önleyici Silikon Gözlük" diye geçiyor
+  KÖTÜ: "kaç Hz / kaç DPI"         -> ölçüldü: fiyat sitesi başlıklarında YOK
+        "kaç saat pil ömrü"        -> başlıkta pil ömrü yazmaz
+        "hangi malzeme"            -> başlıkta malzeme yazmaz
+        "garanti süresi"           -> başlıkta yazmaz
+
+Dikkat: teknik olarak ÖNEMLİ olması yetmez, BAŞLIKTA GEÇMESİ gerekir. Mouse'ta
+Hz gerçekten önemli bir özelliktir ama fiyat karşılaştırma sitelerinin ürün
+adlarında yazmaz — o yüzden sorulamaz. Emin değilsen SORMA. Az ama işleyen
+soru, çok ama sahte sorudan iyidir; ikiyle yetinmek dördü zorlamaktan iyidir.
+
+Örnek kapsam:
+  "deniz gözlüğü"  -> kullanım (yüzme/dalış/çocuk), cam tipi (numaralı/standart),
+                      buğu önleyici, aynalı cam
+  "mouse"          -> kablosuz mu, oyuncu mu, ergonomik/dikey mi
+  "kamp sandalyesi"-> taşınabilirlik, kapasite
 
 Kurallar:
-- En fazla 2 soru, her soruda 2-4 seçenek.
+- En fazla 4 soru, her soruda 2-4 seçenek. Dördü zorlama — yalnızca ürün
+  adında karşılığı olan özellikleri sor.
+- hint alanı: seçenekler ürünü bilmeyen birine bir şey ifade etmiyorsa tek
+  cümlelik açıklama yaz. Apaçık sorularda null bırak. Kullanıcı bir terimi
+  anlamak için soru sormak zorunda kalmamalı.
 - Bütçe ve fiyat/performans önceliği sorma; onları sistem ayrıca soruyor.
 - id ve value alanları kısa, küçük harf, İngilizce ve tiresiz olsun.
-- prompt ve label alanları Türkçe ve kısa olsun.`;
+- prompt ve label alanları Türkçe ve kısa olsun.
+- DİL KURALI: prompt ve label alanlarında TEK BİR kelime bile başka dilden
+  olmayacak. Almanca, İngilizce, Fransızca kelime karıştırma. Marka ve teknik
+  terim istisnadır ("Bluetooth", "USB-C"); günlük kelimeler Türkçe olmalı.
+  Emin değilsen o soruyu hiç üretme — eksik soru, bozuk cümleden iyidir.`;
 
 // ---------------------------------------------------------------------------
 // Doğrulama ve temizlik
@@ -171,17 +252,44 @@ function normalizeQuestions(
 
       if (!value || !label || seenValues.has(value)) continue;
 
+      // Yabancı harf taşıyan seçenek atılır (bkz. hasForeignLetters).
+      if (hasForeignLetters(label)) continue;
+
       seenValues.add(value);
       options.push({ label, value });
     }
 
     const prompt = sanitizeModelText(question.prompt, 120);
 
+    /**
+     * Soru metninde yabancı harf varsa soru TAMAMEN atılır.
+     *
+     * Metni düzeltmeye çalışmıyoruz — hangi kelimenin yanlış olduğunu
+     * bilmiyoruz ve yarım düzeltilmiş cümle daha kötü görünür. Soruyu atmak
+     * güvenli: `normalizeQuestions` sıfır soruyla da çalışıyor, asistan o
+     * kategoride yalnızca bütçe ve önceliği sorup devam ediyor.
+     */
+    if (hasForeignLetters(prompt)) continue;
+
     // Tek seçenekli soru kullanıcıya seçim sunmaz; anlamsız.
     if (!prompt || options.length < 2) continue;
 
+    /**
+     * Açıklama isteğe bağlı: bozuksa ya da yabancı harf taşıyorsa yalnızca O
+     * DÜŞER, soru ayakta kalır. Açıklamasız soru sorulabilir; bozuk açıklamalı
+     * soru sorulamaz.
+     */
+    const hint = question.hint
+      ? sanitizeModelText(question.hint, MAX_HINT_LENGTH)
+      : "";
+
     seenIds.add(id);
-    questions.push({ id, prompt, options });
+    questions.push({
+      id,
+      prompt,
+      options,
+      ...(hint && !hasForeignLetters(hint) ? { hint } : {}),
+    });
   }
 
   return questions;
@@ -254,6 +362,8 @@ export interface PlanResult {
   plan: CategoryPlan | null;
   /** Ürün yasa dışı/zararlı bulunduysa true — kullanıcıya kibarca reddedilir. */
   disallowed: boolean;
+  /** Kullanıcının kendi anahtarı reddedildiyse sebebi. */
+  apiKeyFailure?: ApiKeyFailure;
 }
 
 /**
@@ -261,7 +371,10 @@ export interface PlanResult {
  *
  * @param label Kullanıcının aradığı ürünün adı ("deniz gözlüğü").
  */
-export async function buildCategoryPlan(label: string): Promise<PlanResult> {
+export async function buildCategoryPlan(
+  label: string,
+  apiKey: string | null = null,
+): Promise<PlanResult> {
   const cleanLabel = sanitizeUserText(label).slice(0, 60);
   if (!cleanLabel) return { plan: null, disallowed: false };
 
@@ -281,14 +394,14 @@ export async function buildCategoryPlan(label: string): Promise<PlanResult> {
   const cached = planCache.get(key);
   if (cached) return { plan: cached, disallowed: false };
 
-  // 4. LLM yoksa sade plana düş.
-  if (!process.env.ANTHROPIC_API_KEY) {
+  // 4. LLM yoksa sade plana düş. Kullanıcının anahtarı da bir LLM yoludur.
+  if (!apiKey && !process.env.ANTHROPIC_API_KEY) {
     return { plan: fallbackPlan(cleanLabel), disallowed: false };
   }
 
   // 5. LLM ile üret
   try {
-    const client = new Anthropic();
+    const client = new Anthropic(apiKey ? { apiKey } : undefined);
 
     const response = await client.messages.parse({
       model: MODEL,
@@ -341,10 +454,23 @@ export async function buildCategoryPlan(label: string): Promise<PlanResult> {
         .filter((word) => word.length >= 3);
     }
 
+    /**
+     * Önbelleğe YALNIZCA sunucu anahtarıyla üretilenler girmez — plan
+     * kullanıcıya özel değildir, kim ürettiyse üretsin aynıdır. Anahtarın
+     * kendisi önbelleğe girmiyor, yalnızca çıktısı.
+     */
     planCache.set(key, plan);
     return { plan, disallowed: false };
   } catch (cause) {
-    console.warn("[plan] Üretim başarısız, sade plana düşülüyor.", cause);
-    return { plan: fallbackPlan(cleanLabel), disallowed: false };
+    // Ham hata nesnesi loglanmaz — kullanıcının anahtarını taşıyor olabilir.
+    console.warn(
+      `[plan] Üretim başarısız, sade plana düşülüyor. ${describeApiError(cause)}`,
+    );
+
+    return {
+      plan: fallbackPlan(cleanLabel),
+      disallowed: false,
+      apiKeyFailure: apiKey ? classifyApiKeyFailure(cause) : null,
+    };
   }
 }

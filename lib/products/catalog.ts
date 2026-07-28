@@ -29,6 +29,12 @@ export interface CatalogProduct {
   /** 0.0 – 5.0 arası ortalama puan; yeni ürünlerde null. */
   rating: number | null;
   reviewCount: number;
+  /**
+   * Ürünü satan mağaza sayısı — yalnızca Akakçe gibi karşılaştırma
+   * kaynaklarında dolu. Puan/yorum vermeyen kaynaklarda güven sinyali olarak
+   * kullanılır (bkz. lib/recommendation/score.ts).
+   */
+  sellerCount?: number;
   inStock: boolean;
 
   imageUrl: string | null;
@@ -42,6 +48,16 @@ export interface CatalogProduct {
    * `preferences` değerleri (örn. "gaming", "wireless") burada aranır.
    */
   tags: string[];
+
+  /**
+   * AYNI ürünün diğer pazaryerlerindeki, daha pahalı listelemeleri.
+   *
+   * Tekilleştirme sırasında doldurulur. Eskiden bu bilgi ÜRETİLİP ATILIYORDU:
+   * aynı mouse iki mağazada bulunuyor, ucuz olan tutuluyor, diğeri siliniyordu.
+   * Oysa uygulamanın vaadi "en ucuz nerede" — o cevabı verebilmek için
+   * karşılaştırılan fiyatı da göstermek gerekiyor.
+   */
+  otherOffers?: { marketplace: Marketplace; price: number; productUrl: string }[];
 }
 
 /** Kullanıcıya sorulacak tek bir filtreleme sorusu. */
@@ -69,6 +85,15 @@ const SEARCH_URL: Record<Marketplace, (query: string) => string> = {
   TRENDYOL: (q) => `https://www.trendyol.com/sr?q=${encodeURIComponent(q)}`,
   HEPSIBURADA: (q) => `https://www.hepsiburada.com/ara?q=${encodeURIComponent(q)}`,
   AMAZON_TR: (q) => `https://www.amazon.com.tr/s?k=${encodeURIComponent(q)}`,
+  /**
+   * MediaMarkt'ın arama yolu robots.txt'de yasak; scraper kategori sayfalarını
+   * okuyor. Buradaki adres yalnızca MOCK katalog satırları için üretiliyor ve
+   * kullanıcıyı tarayıcıda arama sonucuna götürüyor — bizim otomatik
+   * çektiğimiz bir yol değil (bkz. scrapers/mediamarkt.ts).
+   */
+  MEDIAMARKT: (q) =>
+    `https://www.mediamarkt.com.tr/tr/search.html?query=${encodeURIComponent(q)}`,
+  AKAKCE: (q) => `https://www.akakce.com/arama/?q=${encodeURIComponent(q)}`,
 };
 
 /** Katalog satırlarını kısa tutmak için yardımcı fabrika. */

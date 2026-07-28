@@ -2,16 +2,23 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { AlertTriangle, RotateCcw, Sparkles } from "lucide-react";
+import { AlertTriangle, PanelLeft, RotateCcw, Sparkles } from "lucide-react";
 
+import { AuthButton, type AuthUser } from "./AuthButton";
+import { ChatSidebar } from "./ChatSidebar";
+import { useSessionHistory } from "./useSessionHistory";
+
+import { API_KEY_HEADER } from "@/lib/chat/api-key";
 import { cn } from "@/lib/utils";
 import type {
+  ApiKeyFailureReason,
   ChatMessage,
   ChatRequestBody,
   ChatResponseBody,
   ConversationStage,
 } from "@/types/chat";
 
+import { ApiKeyDialog, useApiKey } from "./ApiKeyDialog";
 import { ChatInput } from "./ChatInput";
 import { MessageBubble } from "./MessageBubble";
 import { QuickReplies } from "./QuickReplies";
@@ -24,6 +31,8 @@ interface ChatContainerProps {
    * böylece kullanıcı JavaScript yüklenmeden önce de karşılama metnini görür.
    */
   initialMessages: ChatMessage[];
+  /** Giriş yapmış kullanıcı; anonim kullanımda null. */
+  user: AuthUser | null;
   className?: string;
 }
 
@@ -48,6 +57,7 @@ function createLocalId(): string {
  */
 export function ChatContainer({
   initialMessages,
+  user,
   className,
 }: ChatContainerProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
@@ -55,6 +65,15 @@ export function ChatContainer({
   const [stage, setStage] = useState<ConversationStage>("GREETING");
   const [isPending, setIsPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  /** Kullanıcının kendi API anahtarı — `localStorage` üzerinden (bkz. ApiKeyDialog). */
+  const [apiKey, setApiKey] = useApiKey();
+  const [apiKeyFailure, setApiKeyFailure] =
+    useState<ApiKeyFailureReason | null>(null);
+
+  /** Önceki sohbetler — kimlikler tarayıcıda, özetler sunucudan. */
+  const { sessions, refresh, remember } = useSessionHistory();
+  const [isSidebarOpen, setSidebarOpen] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -95,7 +114,11 @@ export function ChatContainer({
       try {
         const response = await fetch("/api/chat", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            // Anahtar gövdede değil başlıkta (bkz. lib/chat/api-key.ts).
+            ...(apiKey ? { [API_KEY_HEADER]: apiKey } : {}),
+          },
           body: JSON.stringify({
             sessionId,
             message: text,
@@ -114,6 +137,17 @@ export function ChatContainer({
         setSessionId(data.sessionId);
         setStage(data.stage);
         setMessages((previous) => [...previous, data.message]);
+        setApiKeyFailure(data.apiKeyFailure ?? null);
+
+        /**
+         * Oturumu geçmişe kaydet ve listeyi tazele.
+         *
+         * Her turda çağrılır çünkü başlık İLK kullanıcı mesajından türetiliyor
+         * ve "az önce" damgası her turda değişiyor. `remember` aynı kimliği
+         * tekrar yazmıyor.
+         */
+        remember(data.sessionId);
+        void refresh();
       } catch (cause) {
         // İptal edilen istek hata değildir; sessizce çık.
         if (cause instanceof DOMException && cause.name === "AbortError") {
@@ -129,7 +163,7 @@ export function ChatContainer({
         setIsPending(false);
       }
     },
-    [sessionId],
+    [apiKey, sessionId, remember, refresh],
   );
 
   /** Kullanıcı mesajını optimistik olarak ekler, ardından yanıt ister. */
@@ -159,6 +193,56 @@ export function ChatContainer({
     void requestReply(text);
   }, [isPending, requestReply]);
 
+  /** Geçmişten bir sohbeti açar. */
+  const handleSelectSession = useCallback(
+    async (id: string) => {
+      if (id === sessionId) {
+        setSidebarOpen(false);
+        return;
+      }
+
+      // Uçuştaki istek varsa iptal et; eski sohbete yeni yanıt düşmesin.
+      abortRef.current?.abort();
+      setError(null);
+      setSidebarOpen(false);
+
+      try {
+        const response = await fetch(`/api/sessions/${id}`);
+        if (!response.ok) throw new Error("Sohbet açılamadı.");
+
+        const data = (await response.json()) as {
+          stage: ConversationStage;
+          messages: ChatMessage[];
+        };
+
+        setSessionId(id);
+        setStage(data.stage);
+        /**
+         * Karşılama mesajı YALNIZCA döküm boşsa gösterilir. Eski bir sohbetin
+         * başına "Merhaba! Ben BioMatch..." koymak, kullanıcıyı sohbetin
+         * baştan başladığı yanılgısına düşürürdü.
+         */
+        setMessages(data.messages.length > 0 ? data.messages : initialMessages);
+      } catch {
+        setError("Sohbet açılamadı. Lütfen tekrar deneyin.");
+      }
+    },
+    [initialMessages, sessionId],
+  );
+
+  /** Sıfırdan yeni bir sohbet. */
+  const handleNewChat = useCallback(() => {
+    abortRef.current?.abort();
+
+    setSessionId(null);
+    setStage("GREETING");
+    setMessages(initialMessages);
+    setError(null);
+    setApiKeyFailure(null);
+    setSidebarOpen(false);
+    lastMessageRef.current = null;
+  }, [initialMessages, setApiKeyFailure]);
+
   // Hızlı yanıtlar yalnızca son asistan mesajında ve bekleme yokken anlamlıdır.
   const lastMessage = messages.at(-1);
   const quickReplies =
@@ -167,10 +251,31 @@ export function ChatContainer({
       : [];
 
   return (
-    <div className={cn("flex h-dvh flex-col", className)}>
+    <div className={cn("flex h-dvh", className)}>
+      <ChatSidebar
+        sessions={sessions}
+        activeId={sessionId}
+        isOpen={isSidebarOpen}
+        onSelect={(id) => void handleSelectSession(id)}
+        onNew={handleNewChat}
+        onClose={() => setSidebarOpen(false)}
+      />
+
+      {/* `min-w-0`: uzun ürün adları esnek sütunu taşırmasın. */}
+      <div className="flex min-w-0 flex-1 flex-col">
       {/* --- Başlık --- */}
       <header className="flex items-center justify-between gap-3 border-b border-border bg-surface/80 px-4 py-3 backdrop-blur-sm sm:px-6">
         <div className="flex items-center gap-2.5">
+          {/* Kenar çubuğu masaüstünde hep açık; bu düğme yalnızca mobilde. */}
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(true)}
+            aria-label="Önceki sohbetler"
+            className="-ml-1 rounded-lg p-2 text-muted transition-colors hover:bg-background md:hidden"
+          >
+            <PanelLeft className="size-4" aria-hidden />
+          </button>
+
           <span
             className="flex size-8 items-center justify-center rounded-xl bg-brand text-brand-foreground"
             aria-hidden
@@ -185,7 +290,18 @@ export function ChatContainer({
           </div>
         </div>
 
-        <StageProgress current={stage} />
+        <div className="flex items-center gap-3">
+          <StageProgress current={stage} />
+          <AuthButton user={user} />
+          <ApiKeyDialog
+            apiKey={apiKey}
+            onChange={(key) => {
+              setApiKey(key);
+              // Anahtar değişti; eski uyarı artık geçerli değil.
+              setApiKeyFailure(null);
+            }}
+          />
+        </div>
       </header>
 
       {/* --- Mesaj akışı --- */}
@@ -212,6 +328,28 @@ export function ChatContainer({
               disabled={isPending}
               onSelect={handleSend}
             />
+          ) : null}
+
+          {/*
+            Anahtar reddedildi. Sohbet kural tabanlı yola düşüp çalışmaya
+            devam ediyor — bu yüzden hata değil UYARI: yanıt geldi ama asistan
+            köreldi. Söylemezsek kullanıcı farkı anlamaz.
+          */}
+          {apiKeyFailure ? (
+            <div
+              role="status"
+              className="flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm"
+            >
+              <AlertTriangle
+                className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400"
+                aria-hidden
+              />
+              <p className="text-amber-800 dark:text-amber-200">
+                {apiKeyFailure === "quota"
+                  ? "API anahtarın kota sınırına takıldı. Sohbet basit modda devam ediyor — anahtarı kaldırırsan sunucunun anahtarıyla çalışır."
+                  : "API anahtarın kabul edilmedi. Sohbet basit modda devam ediyor — anahtarı kontrol edip güncelleyebilirsin."}
+              </p>
+            </div>
           ) : null}
 
           {error ? (
@@ -244,11 +382,24 @@ export function ChatContainer({
       <div className="border-t border-border bg-surface/80 px-4 py-3 backdrop-blur-sm sm:px-6">
         <div className="mx-auto w-full max-w-3xl">
           <ChatInput isPending={isPending} onSend={handleSend} />
-          <p className="mt-2 text-center text-[11px] text-muted">
-            Fiyatlar pazaryerlerinden alınır ve değişebilir. Satın almadan önce
-            ürün sayfasını kontrol edin.
+          {/*
+            Sorumluluk notu iki ayrı şeyi söylüyor ve ikisi de gerekli:
+
+              1. FİYAT — kaynaktan çekiliyor, anlık olmayabilir.
+              2. ASİSTAN — yapay zeka üretimi; ürün seçimi ve gerekçeler
+                 hatalı olabilir.
+
+            İkincisi olmadan kullanıcı, asistanın ürün hakkında söylediklerini
+            doğrulanmış bilgi sanıyor. Oysa seçimi ve gerekçeyi bir dil modeli
+            yazıyor — yanılabilir.
+          */}
+          <p className="mt-2 text-center text-[11px] leading-relaxed text-muted">
+            Yapay zeka destekli bir asistandır; ürün önerileri ve açıklamaları
+            hatalı olabilir. Fiyatlar pazaryerlerinden alınır ve değişebilir.
+            Satın almadan önce ürün sayfasını kontrol edin.
           </p>
         </div>
+      </div>
       </div>
     </div>
   );

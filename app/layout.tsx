@@ -26,7 +26,7 @@ export const metadata: Metadata = {
   },
   description:
     "Sohbet ederek ihtiyacını anlatan, fiyat/performans oranını hesaplayan ve " +
-    "Trendyol, Hepsiburada ve Amazon TR üzerinden en iyi 3 ürünü öneren yapay zeka asistanı.",
+    "Trendyol, Hepsiburada ve Amazon TR üzerinden en iyi 5 ürünü öneren yapay zeka asistanı.",
   keywords: [
     "fiyat karşılaştırma",
     "yapay zeka alışveriş asistanı",

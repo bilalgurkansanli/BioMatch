@@ -94,6 +94,7 @@ async function acquireSlot(host: string): Promise<void> {
 // ---------------------------------------------------------------------------
 
 interface RobotsRules {
+  allow: string[];
   disallow: string[];
   fetchedAt: number;
 }
@@ -101,37 +102,127 @@ interface RobotsRules {
 const robotsCache = new Map<string, RobotsRules>();
 
 /**
- * `User-agent: *` bloğundaki Disallow kurallarını çıkarır.
+ * `User-agent: *` grubundaki Allow ve Disallow kurallarını çıkarır.
  *
- * Not: Bu tam bir robots.txt uygulaması değildir (Allow önceliği, joker
- * karakterler ve gruplanmış User-agent satırları tam desteklenmez). Amaç,
- * açıkça yasaklanmış bir yolu çekmemek.
+ * Ardışık User-agent satırları TEK bir kural grubunu paylaşır (REP, RFC 9309
+ * §2.2.1). Yani şu iki blok da bizi bağlar:
+ *
+ *   User-agent: *          User-agent: googlebot
+ *   User-agent: foo        User-agent: *
+ *   Disallow: /x           Disallow: /x
+ *
+ * Bu yüzden grup içinde "yıldız görüldü mü" bilgisi biriktirilir; her
+ * User-agent satırında sıfırlanmaz.
  */
-function parseRobots(text: string): string[] {
-  const lines = text.split("\n").map((line) => line.trim());
+function parseRobots(text: string): { allow: string[]; disallow: string[] } {
+  const allow: string[] = [];
   const disallow: string[] = [];
 
   let inStarGroup = false;
-  for (const line of lines) {
+  let previousWasUserAgent = false;
+
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
     if (!line || line.startsWith("#")) continue;
 
-    const [rawKey, ...rest] = line.split(":");
-    const key = rawKey.trim().toLowerCase();
-    const value = rest.join(":").trim();
+    const separator = line.indexOf(":");
+    if (separator < 0) continue;
+
+    const key = line.slice(0, separator).trim().toLowerCase();
+    const value = line.slice(separator + 1).trim();
 
     if (key === "user-agent") {
-      // Ardışık User-agent satırları aynı kural grubunu paylaşır.
-      inStarGroup = value === "*";
+      // Kural satırından sonra gelen ilk User-agent yeni grubu başlatır.
+      if (!previousWasUserAgent) inStarGroup = false;
+      if (value === "*") inStarGroup = true;
+      previousWasUserAgent = true;
       continue;
     }
 
-    if (inStarGroup && key === "disallow" && value) {
-      disallow.push(value);
+    previousWasUserAgent = false;
+    if (!inStarGroup || !value) continue;
+
+    if (key === "allow") allow.push(value);
+    if (key === "disallow") disallow.push(value);
+  }
+
+  return { allow, disallow };
+}
+
+/**
+ * Bir robots.txt kuralının yola uyup uymadığını söyler.
+ *
+ * Desteklenen söz dizimi (RFC 9309 §2.2.2):
+ *   `*`  herhangi bir karakter dizisi (boş dahil)
+ *   `$`  desenin sonunu yolun sonuna sabitler
+ *   diğer her şey ön ek eşleşmesi
+ *
+ * Regex'e çevirmek yerine iki işaretçili tarama yapılıyor: `/a*b*c*d*e*f*`
+ * gibi bir desen regex'e çevrildiğinde `.*` zincirine dönüşür ve eşleşmeyen
+ * bir yolda geri izleme patlar. robots.txt uzak sunucudan geliyor — onu
+ * girdi olarak kabul eden bir regex, sunucumuzu kilitleyebilecek bir kaldıraç
+ * verirdi. Bu tarama en kötü durumda O(yol × parça).
+ */
+function matchesRule(path: string, rule: string): boolean {
+  const anchored = rule.endsWith("$");
+  const pattern = anchored ? rule.slice(0, -1) : rule;
+  const parts = pattern.split("*");
+
+  // Joker yok: düz ön ek (ya da `$` varsa tam) eşleşmesi.
+  if (parts.length === 1) {
+    return anchored ? path === pattern : path.startsWith(pattern);
+  }
+
+  // İlk parça yolun başına sabittir.
+  if (!path.startsWith(parts[0])) return false;
+  let cursor = parts[0].length;
+
+  // Aradaki parçalar sırayla, mümkün olan en erken konumda aranır.
+  for (let i = 1; i < parts.length - 1; i++) {
+    const found = path.indexOf(parts[i], cursor);
+    if (found < 0) return false;
+    cursor = found + parts[i].length;
+  }
+
+  // Son parça: desen `*` ile bitiyorsa kalan her şey uyar.
+  const last = parts[parts.length - 1];
+  if (!last) return true;
+
+  if (anchored) {
+    return path.length - last.length >= cursor && path.endsWith(last);
+  }
+  return path.indexOf(last, cursor) >= 0;
+}
+
+/**
+ * En spesifik kural kazanır; eşitlikte Allow (RFC 9309 §2.2.2).
+ * Spesifiklik ölçüsü kuralın karakter uzunluğudur.
+ *
+ * Örnek: `Disallow: /arama/` + `Allow: /arama/genel/` olan bir sitede
+ * `/arama/genel/x` izinlidir — daha uzun kural Allow tarafında.
+ */
+function isPathAllowed(path: string, rules: RobotsRules): boolean {
+  let longestAllow = -1;
+  let longestDisallow = -1;
+
+  for (const rule of rules.allow) {
+    if (matchesRule(path, rule)) {
+      longestAllow = Math.max(longestAllow, rule.length);
     }
   }
 
-  return disallow;
+  for (const rule of rules.disallow) {
+    if (matchesRule(path, rule)) {
+      longestDisallow = Math.max(longestDisallow, rule.length);
+    }
+  }
+
+  if (longestDisallow < 0) return true;
+  return longestAllow >= longestDisallow;
 }
+
+/** Testler için: saf eşleştirme mantığı, ağ erişimi olmadan doğrulanabilsin. */
+export const __robotsInternals = { parseRobots, matchesRule, isPathAllowed };
 
 /** Verilen yolun robots.txt tarafından yasaklanıp yasaklanmadığını söyler. */
 export async function isAllowedByRobots(url: string): Promise<boolean> {
@@ -146,20 +237,20 @@ export async function isAllowedByRobots(url: string): Promise<boolean> {
         signal: AbortSignal.timeout(5000),
       });
 
-      rules = {
-        // robots.txt okunamıyorsa kısıtlama yok varsayılır (yaygın kabul).
-        disallow: response.ok ? parseRobots(await response.text()) : [],
-        fetchedAt: Date.now(),
-      };
+      // robots.txt okunamıyorsa kısıtlama yok varsayılır (yaygın kabul).
+      const parsed = response.ok
+        ? parseRobots(await response.text())
+        : { allow: [], disallow: [] };
+
+      rules = { ...parsed, fetchedAt: Date.now() };
     } catch {
-      rules = { disallow: [], fetchedAt: Date.now() };
+      rules = { allow: [], disallow: [], fetchedAt: Date.now() };
     }
 
     robotsCache.set(target.host, rules);
   }
 
-  const path = `${target.pathname}${target.search}`;
-  return !rules.disallow.some((rule) => path.startsWith(rule));
+  return isPathAllowed(`${target.pathname}${target.search}`, rules);
 }
 
 // ---------------------------------------------------------------------------

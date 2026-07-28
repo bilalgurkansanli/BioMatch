@@ -1,15 +1,31 @@
+import { akakceScraper } from "./akakce";
 import { amazonScraper } from "./amazon";
+import { isFirecrawlAvailable } from "./firecrawl";
 import { hepsiburadaScraper } from "./hepsiburada";
+import { mediamarktScraper } from "./mediamarkt";
 import { trendyolScraper } from "./trendyol";
 import type { MarketplaceScraper, ScrapeResult } from "./types";
 
 export type { ScrapedProduct, ScrapeResult } from "./types";
 
-/** Kayıtlı tüm scraper'lar. Devre dışı olanlar da listede kalır (görünürlük). */
-export const SCRAPERS: MarketplaceScraper[] = [
+/**
+ * Tek tek pazaryerlerini okuyan scraper'lar.
+ *
+ * Akakçe çalışırken bunlar KULLANILMAZ (bkz. `selectScrapers`) ama silinmezler:
+ * Firecrawl kotası ay ortasında biterse uygulamanın ürün gösterebilmesinin tek
+ * yolu bunlar. Yedek yolu silmek, kotanın bittiği gün uygulamayı da bitirir.
+ */
+const MARKETPLACE_SCRAPERS: MarketplaceScraper[] = [
   hepsiburadaScraper,
+  mediamarktScraper,
   amazonScraper,
   trendyolScraper,
+];
+
+/** Kayıtlı tüm scraper'lar. Devre dışı olanlar da listede kalır (görünürlük). */
+export const SCRAPERS: MarketplaceScraper[] = [
+  akakceScraper,
+  ...MARKETPLACE_SCRAPERS,
 ];
 
 /** Scraping tamamen kapatılabilir — test ve CI ortamları için. */
@@ -79,27 +95,57 @@ function recordSuccess(marketplace: string): void {
   breaker.delete(marketplace);
 }
 
+// ---------------------------------------------------------------------------
+// Kaynak seçimi
+// ---------------------------------------------------------------------------
+
 /**
- * Tüm etkin pazaryerlerinde paralel arama yapar.
+ * Bu turda hangi kaynaklar kullanılacak?
  *
- * Bir pazaryerinin başarısız olması diğerlerini etkilemez: sonuç dizisi her
- * pazaryeri için ya ürünleri ya da hata sebebini taşır. Çağıran kod eldeki
- * veriyle devam eder.
+ * Akakçe ile diğerleri BİRLİKTE çalıştırılmaz, sırayla denenir. Sebep kredi:
+ * Akakçe zaten aynı ürünü satan tüm mağazaların en ucuzunu veriyor, yanına
+ * dört pazaryeri daha koymak aynı bilgiyi ikinci kez toplamak olurdu — üstelik
+ * her turu dört ek isteğin en yavaşı kadar uzatarak.
+ *
+ * Yedeğe düşme üç durumda olur ve üçü de otomatiktir:
+ *   - Firecrawl anahtarı tanımlı değil
+ *   - Firecrawl kotası bitti (402 sonrası kilit — bkz. firecrawl.ts)
+ *   - Akakçe üst üste sonuç döndürmedi (devre kesici)
+ */
+export function activeScrapers(): MarketplaceScraper[] {
+  if (
+    akakceScraper.enabled &&
+    isFirecrawlAvailable() &&
+    !isBreakerOpen(akakceScraper.marketplace)
+  ) {
+    return [akakceScraper];
+  }
+
+  return MARKETPLACE_SCRAPERS.filter(
+    (scraper) => scraper.enabled && !isBreakerOpen(scraper.marketplace),
+  );
+}
+
+/**
+ * Seçili kaynaklarda paralel arama yapar.
+ *
+ * Bir kaynağın başarısız olması diğerlerini etkilemez: sonuç dizisi her kaynak
+ * için ya ürünleri ya da hata sebebini taşır. Çağıran kod eldeki veriyle
+ * devam eder.
  */
 export async function searchAllMarketplaces(
   query: string,
   signal: AbortSignal,
+  page = 1,
 ): Promise<ScrapeResult[]> {
-  const active = SCRAPERS.filter(
-    (scraper) => scraper.enabled && !isBreakerOpen(scraper.marketplace),
-  );
+  const active = activeScrapers();
 
   return Promise.all(
     active.map(async (scraper): Promise<ScrapeResult> => {
       const startedAt = Date.now();
 
       try {
-        const products = await scraper.search(query, signal);
+        const products = await scraper.search(query, signal, page);
 
         // Sonuç dönmemesi de başarısızlıktır: 200 dönen ama ürün içermeyen
         // bot sayfaları böyle görünüyor.

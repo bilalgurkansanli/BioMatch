@@ -35,6 +35,10 @@ yarn-error.log*
 # şablon dosya commit edilir, gerçek anahtarlar içermez
 !.env.example
 
+# Claude Code — .mcp.json commit edilir (yalnızca ${DEĞİŞKEN} referansı içerir),
+# gerçek anahtarlar settings.local.json içindedir
+.claude/settings.local.json
+
 # vercel
 .vercel
 

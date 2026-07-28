@@ -59,6 +59,11 @@ enum Marketplace {
   TRENDYOL
   HEPSIBURADA
   AMAZON_TR
+  /// Kategori sayfaları üzerinden okunur; arama yolu robots.txt'de yasak.
+  MEDIAMARKT
+  /// Pazaryeri DEĞİL, fiyat karşılaştırma sitesi: bir satır tek ürünü ve onu
+  /// satan tüm mağazaların en ucuzunu gösterir. Firecrawl üzerinden okunur.
+  AKAKCE
 
   @@map("marketplace")
 }
@@ -164,6 +169,43 @@ model Message {
   @@map("messages")
 }
 
+/// Ücretsiz kullanım kotasının günlük sayacı.
+///
+/// Neden ayrı tablo? Kota bellekte tutulamaz: sunucu her yeniden başladığında
+/// herkese sıfırdan hak verilirdi ve serverless'ta örnekler arasında hiç
+/// paylaşılmazdı — yani kota fiilen uygulanmazdı.
+///
+/// GİZLİLİK: burada IP adresi SAKLANMAZ. `identityHash`, IP'nin sunucu
+/// tarafındaki bir tuzla (salt) karıştırılmış SHA-256 özetidir. Sayaç
+/// tutmak için IP'nin kendisini bilmemiz gerekmiyor; yalnızca "aynı ziyaretçi
+/// mi" sorusunu cevaplamamız yeterli. Tuz değişirse sayaçlar sıfırlanır,
+/// bu kabul edilebilir bir bedel.
+///
+/// Bu yöntem kusurludur ve öyle olduğu bilinerek seçilmiştir: aynı NAT
+/// arkasındaki kullanıcılar tek kimlik sayılır. Kesin çözüm giriş zorunluluğu
+/// olurdu; ücretsiz katman için bu bedel ağır.
+model DailyUsage {
+  id String @id @default(uuid(7)) @db.Uuid
+
+  /// IP + tuz -> SHA-256 (64 haneli hex). Ham IP hiçbir zaman yazılmaz.
+  identityHash String @map("identity_hash") @db.Char(64)
+
+  /// Sayacın ait olduğu gün (UTC).
+  day DateTime @db.Date
+
+  /// O gün başlatılan ürün araması sayısı.
+  count Int @default(0)
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  /// Upsert'in doğal anahtarı: kimlik başına günde tek satır.
+  @@unique([identityHash, day])
+  /// Eski günleri toplu temizlemek için.
+  @@index([day])
+  @@map("daily_usage")
+}
+
 /// Pazaryerlerinden çekilen ürün verisinin önbelleği.
 ///
 /// Amaç: her sohbet turunda Trendyol/Hepsiburada/Amazon'a gitmemek. Kayıtlar
@@ -199,6 +241,10 @@ model ProductCache {
   /// 0.0 – 5.0 arası ortalama puan. Puanı olmayan yeni ürünlerde null.
   rating      Decimal? @db.Decimal(2, 1)
   reviewCount Int      @default(0) @map("review_count")
+
+  /// Ürünü satan mağaza sayısı. Yalnızca fiyat karşılaştırma kaynaklarında
+  /// (AKAKCE) dolu; tek pazaryerinden okunan üründe böyle bir bilgi yok.
+  sellerCount Int? @map("seller_count")
 
   /// Kategoriye özel teknik özellikler: { "dpi": 26000, "weight_g": 63 }
   specs Json? @db.JsonB

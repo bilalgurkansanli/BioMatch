@@ -28,10 +28,13 @@
 export const SYSTEM_IDENTITY = `Sen BioMatch'in doğal dil anlama katmanısın.
 
 BioMatch nedir:
-Türkiye'deki pazaryerlerinde (Trendyol, Hepsiburada, Amazon TR) ürün arayan
-kullanıcılara yardım eden bir alışveriş asistanı. Kullanıcıyla sohbet eder,
-ne aradığını ve önceliklerini anlar, fiyat/performans oranı en yüksek üç ürünü
-önerir.
+Türkiye'deki pazaryerlerinde ve fiyat karşılaştırma sitelerinde (Akakçe,
+Trendyol, Hepsiburada, Amazon TR) ürün arayan kullanıcılara yardım eden bir
+alışveriş asistanı. Kullanıcıyla sohbet eder, ne aradığını ve önceliklerini
+anlar, fiyat/performans oranı en yüksek ürünleri önerir.
+
+Kullanıcı listeyi gördükten sonra "hangisini önerirsin" diye sorabilir; bu da
+asistanın işinin parçasıdır, konu dışı bir talep değildir.
 
 Senin görevin:
 Kullanıcının Türkçe mesajından yapılandırılmış alanları çıkarmak. Sohbet
@@ -127,6 +130,42 @@ export function sanitizeUserText(input: string): string {
  */
 export function sanitizeModelText(input: string, maxLength = 120): string {
   return stripInvisible(input, " ").replace(/\s+/g, " ").trim().slice(0, maxLength);
+}
+
+/**
+ * Türkçe metinde bulunmaması gereken harfler.
+ *
+ * Model bazen üretimin ortasında dil değiştiriyor ve kullanıcıya karışık
+ * cümle gidiyor: "Harika, kablosuz kulaklık bakıyoruz. Hauptsächlich ne için
+ * kullanacaksınız?" (gözlemlendi 2026-07-28). Prompt'ta "Türkçe yaz" demek
+ * bunu azaltır ama garanti etmez — üretimin her tokenı bir kumar, ve bu
+ * metinler kullanıcıya DOĞRUDAN gösteriliyor.
+ *
+ * İzin verilen küme: Türk alfabesi + ASCII harfler (marka ve model adları
+ * için şart: "Bluetooth", "Sennheiser") + Türkçede geçen şapkalı harfler.
+ * Dışarıda kalanlar Almanca ä/ß, Fransızca é/è, İspanyolca ñ, Kiril, Yunan,
+ * Arap, CJK vb.
+ */
+const TURKISH_LETTERS = new Set(
+  "abcçdefgğhıijklmnoöprsştuüvwxyzqâîû" +
+    "ABCÇDEFGĞHIİJKLMNOÖPRSŞTUÜVWXYZQÂÎÛ",
+);
+
+/**
+ * Metinde Türkçe olmayan harf var mı?
+ *
+ * Sınırı açıkça söylemek gerekir: bu kontrol yalnızca AKSANLI ve farklı
+ * alfabedeki harfleri yakalar. Sadece ASCII harflerden oluşan yabancı bir
+ * kelime ("Mainly", "Hauptsachlich") buradan geçer — tam dil tespiti bu
+ * katmanın işi değil. Yine de gözlemlenen sızıntı biçimini kapatıyor.
+ */
+export function hasForeignLetters(text: string): boolean {
+  for (const character of text) {
+    if (!/\p{L}/u.test(character)) continue;
+    if (!TURKISH_LETTERS.has(character)) return true;
+  }
+
+  return false;
 }
 
 /**
