@@ -1,5 +1,6 @@
 import { ChatContainer } from "@/components/chat/ChatContainer";
-import type { ChatMessage } from "@/types/chat";
+import { WELCOME_MESSAGE } from "@/lib/chat/welcome";
+import { getCurrentUser } from "@/lib/supabase/server";
 
 /**
  * Ana sayfa — Server Component.
@@ -7,26 +8,33 @@ import type { ChatMessage } from "@/types/chat";
  * Sayfanın kendisi sunucuda çizilir; tarayıcıya yalnızca `ChatContainer`
  * ve alt bileşenleri Client Component adası olarak gider.
  *
- * Açılış mesajı burada üretilip prop olarak aktarılır: JavaScript henüz
+ * Açılış mesajı sunucuda üretilip prop olarak aktarılır: JavaScript henüz
  * yüklenmemişken bile kullanıcı karşılama metnini ve arayüzü görür.
- * Zaman damgası bilinçli olarak verilmez — sayfa statik ön-render edildiği
- * için oraya yazılacak tek değer derleme anı olurdu.
  */
-const WELCOME_MESSAGE: ChatMessage = {
-  id: "welcome",
-  role: "ASSISTANT",
-  content:
-    "Merhaba! Ben BioMatch. Ne almak istediğini anlat, sana en uygun 3 ürünü " +
-    "fiyat/performans sırasına göre bulayım.\n\n" +
-    "Ürün adını yazman yeterli — gerisini birlikte netleştiririz.",
-  quickReplies: [
-    "Oyuncu mouse arıyorum",
-    "Kablosuz kulaklık",
-    "Ofis için laptop",
-    "Robot süpürge",
-  ],
-};
+export default async function HomePage() {
+  /**
+   * Kullanıcı SUNUCUDA çözülür. Tarayıcıda çözülseydi sayfa önce "giriş yap"
+   * düğmesiyle çizilir, sonra avatara dönerdi — her yenilemede göz alıcı bir
+   * titreme.
+   */
+  const user = await getCurrentUser();
 
-export default function HomePage() {
-  return <ChatContainer initialMessages={[WELCOME_MESSAGE]} />;
+  return (
+    <ChatContainer
+      initialMessages={[WELCOME_MESSAGE]}
+      user={
+        user
+          ? {
+              name:
+                (user.user_metadata?.full_name as string | undefined) ??
+                (user.user_metadata?.name as string | undefined) ??
+                user.email ??
+                "Hesabım",
+              avatarUrl:
+                (user.user_metadata?.avatar_url as string | undefined) ?? null,
+            }
+          : null
+      }
+    />
+  );
 }

@@ -1,6 +1,7 @@
 import type { CatalogProduct } from "@/lib/products/catalog";
+import { isKnownBrand } from "@/lib/products/scrapers/parse";
 import { clamp } from "@/lib/utils";
-import type { RecommendedProduct } from "@/types/chat";
+import type { Marketplace, RecommendedProduct } from "@/types/chat";
 
 /**
  * ---------------------------------------------------------------------------
@@ -23,6 +24,33 @@ import type { RecommendedProduct } from "@/types/chat";
  * ---------------------------------------------------------------------------
  */
 
+/**
+ * Gösterilen ürün sayısının alt ve üst sınırı — TEK KAYNAK.
+ *
+ * Sayı SABİT DEĞİL, kaliteye göre değişir: elde altı tane gerçekten iyi ürün
+ * varsa altısı da gösterilir, üç tanesi ayakta kalıyorsa üçü. Seçimi asistanın
+ * seçim katmanı yapar (bkz. lib/chat/select.ts).
+ *
+ * Neden sabit bir sayı yanlıştı: 5'e sabitlenmiş liste ya listeyi doldurmak
+ * için zayıf ürün ekletiyordu ya da altıncı iyi ürünü kesiyordu. İkisi de
+ * kullanıcıya yalan söylemenin bir biçimi.
+ *
+ * Alt sınırın 3 olması bilinçli: iki ürün "karşılaştırma" hissi vermiyor,
+ * tek ürün ise tavsiye değil dayatma olur. Havuzda 3'ten az aday varsa eldeki
+ * kadarı gösterilir — az göstermek, uydurmaktan iyidir.
+ */
+export const MIN_RECOMMENDATIONS = 3;
+export const MAX_RECOMMENDATIONS = 6;
+
+/**
+ * Kullanıcı AÇIKÇA sayı istediğinde ("10 tane göster") izin verilen tavan.
+ *
+ * Otomatik aralık (3–6) kullanıcının isteğini bağlamaz — "1 tane yeter" diyene
+ * üç ürün göstermek onu dinlememektir. Ama sınırsız da değil: liste uzadıkça
+ * hem sohbet okunmaz hâle gelir hem de seçim katmanına giden jeton artar.
+ */
+export const MAX_REQUESTED_RECOMMENDATIONS = 10;
+
 /** Kullanıcının bütçe/performans önceliği. */
 export type PriorityMode = "budget" | "balanced" | "performance";
 
@@ -41,6 +69,40 @@ const WEIGHTS: Record<PriorityMode, Weights> = {
   balanced: { price: 0.35, quality: 0.45, confidence: 0.2 },
   performance: { price: 0.15, quality: 0.6, confidence: 0.25 },
 };
+
+/**
+ * Hiçbir adayın puanı yokken kullanılan ağırlıklar.
+ *
+ * Akakçe puan ve yorum yayımlamıyor (bkz. scrapers/akakce.ts). Kalite bileşeni
+ * o kümede HERKESE aynı değeri verir — Bayes kaydırması puanı olmayan ürünü
+ * küme ortalamasına eşitler, ortalama da tek girdi olduğu için sabittir. Yani
+ * `WEIGHTS` kullanılsaydı skorun %45'i sıralamada hiçbir ayrım yaratmadan
+ * harcanır, geriye kalan %55 fiyat ile %20 güven arasındaki denge de bozulurdu.
+ *
+ * Kalitenin payı fiyat ile güvene dağıtılır. "Güven" burada YORUM değil SATICI
+ * sayısıdır: 90 mağazanın stokladığı bir model ile tek mağazada duran bir
+ * model aynı piyasa onayını görmemiştir. Elimizdeki tek kalite göstergesi bu,
+ * bu yüzden performans önceliğinde ağırlığı en yükseğe çıkar.
+ */
+const WEIGHTS_WITHOUT_RATINGS: Record<PriorityMode, Weights> = {
+  budget: { price: 0.7, quality: 0, confidence: 0.3 },
+  balanced: { price: 0.5, quality: 0, confidence: 0.5 },
+  performance: { price: 0.25, quality: 0, confidence: 0.75 },
+};
+
+/**
+ * Güven bileşeninin girdisi: yorum sayısı, yoksa satıcı sayısı.
+ *
+ * Küme genelinde TEK BİR ölçü seçilir, ürün ürün karıştırılmaz — birinin
+ * 12.000 yorumu ile diğerinin 90 mağazası aynı eksende karşılaştırılamaz.
+ */
+function trustSignal(products: CatalogProduct[]): (product: CatalogProduct) => number {
+  const hasReviews = products.some((product) => product.reviewCount > 0);
+
+  return hasReviews
+    ? (product) => product.reviewCount
+    : (product) => product.sellerCount ?? 0;
+}
 
 /**
  * Bayes kaydırmasının güven eşiği: bir ürünün kendi puanının, küme ortalaması
@@ -87,7 +149,7 @@ function normalize(value: number, min: number, max: number): number {
  * EN UCUZ satıcıyı bırakır.
  *
  * Bu bir fiyat karşılaştırma uygulamasının temel davranışıdır: kullanıcıya
- * "en iyi 3 ürün" derken aynı mouse'u üç farklı siteden göstermek işe yaramaz.
+ * "en iyi 5 ürün" derken aynı mouse'u beş farklı siteden göstermek işe yaramaz.
  */
 /**
  * Varyantı belirleyen kelimeler. Bunlar anahtara girmezse "G502 X Lightspeed"
@@ -98,53 +160,145 @@ const VARIANT_WORDS =
 
 /**
  * Renk kelimeleri anahtardan ATILIR: aynı kulaklığın siyah/beyaz/mavi
- * listelemeleri ayrı ürün sayılırsa kullanıcıya "3 farklı öneri" diye tek bir
- * ürünün üç rengi gösterilir.
+ * listelemeleri ayrı ürün sayılırsa kullanıcıya "5 farklı öneri" diye tek bir
+ * ürünün beş rengi gösterilir.
  */
 const COLOR_WORDS =
   /\b(siyah|beyaz|mavi|kırmızı|kirmizi|yeşil|yesil|gri|pembe|mor|sarı|sari|turuncu|lacivert|bej|krem|altın|altin|gümüş|gumus|bronz|antrasit|black|white|blue|red|green|grey|gray|pink|silver|gold)\b/g;
 
 /**
- * Tekilleştirme anahtarı üretir.
+ * Ürünün karşılaştırmaya hazır imzası.
  *
- * Canlı veride aynı ürün her pazaryerinde FARKLI başlıkla listelenir
- * ("Logitech M220 1000DPI Kablosuz Silent Sessiz Mouse Siyah 910-004878" vs
- * "Logitech M220 Sessiz Kablosuz Mouse"). Tam metin karşılaştırması bu yüzden
- * işe yaramaz; marka + model kodu + varyant kelimeleri kullanılır.
+ * Canlı veride aynı ürün FARKLI başlıklarla listelenir — hem pazaryerleri
+ * arasında hem de aynı pazaryerindeki farklı satıcılar arasında:
  *
- * Model kodu = hem harf hem rakam içeren ilk anlamlı token (m220, g502, xm5).
+ *   "The One Junior Buğu Önleyici Yüzme Gözlüğü"
+ *   "Misda Store The One Junior Buğu Önleyici Yüzme Gözlüğü"
  *
- * Denge: anahtarı fazla gevşetmek FARKLI ürünleri birleştirir (kullanıcı bir
- * ürünü hiç görmez), fazla katı tutmak AYNI ürünü iki kez gösterir. İkincisi
- * daha az zararlı olduğu için varyant kelimeleri anahtara dahil edilir.
+ * Bu yüzden SABİT bir anahtar üretilemez: satıcı adı başa eklendiğinde hem
+ * "ilk kelime = marka" hem de "ilk 3 kelime = kimlik" varsayımı kayar.
+ * Karşılaştırma bunun yerine `isSameProduct` ile çift çift yapılır.
  */
-function productKey(product: CatalogProduct): string {
-  const brand = (product.brand ?? "").toLocaleLowerCase("tr-TR");
-  const title = product.name.toLocaleLowerCase("tr-TR");
-  const colorless = title.replaceAll(COLOR_WORDS, " ");
+interface ProductSignature {
+  product: CatalogProduct;
+  /** Yalnızca DOĞRULANMIŞ marka; tahmin edilen (satıcı olabilir) boş kalır. */
+  brand: string;
+  /** Hem harf hem rakam içeren ilk anlamlı token: m220, g502, xm5. */
+  modelCode: string | null;
+  /** pro/plus/max… — aynı model kodunun ayrı sürümleri. */
+  variants: string;
+  /**
+   * Başlıkta geçen SAYILAR, sıralı ve birleştirilmiş.
+   *
+   * Ürünü ayıran şey çoğu zaman burada saklı: gözlük numarası (-2,5 / -9),
+   * beden, kapasite, kişi sayısı, model numarası. Kelime kümesi bu farkı
+   * yakalayamıyor — "Mad Wave Envy Numaralı Yüzme Gözlüğü (-2.5)" ile aynı
+   * ürünün (-9)'u yedi kelimenin altısını paylaşıyor ve kapsama oranı 0,86
+   * çıkıyor; eşiğin (0,85) hemen üstünde, yani birleşiyorlar. Canlıda bunun
+   * sonucu üç ayrı numaralı gözlüğün tek ürüne inmesiydi (2026-07-28).
+   */
+  numbers: string;
+  /** Renkleri atılmış, anlamlı kelimelerden oluşan küme. */
+  tokens: Set<string>;
+}
 
-  const tokens = colorless.split(/[^0-9a-zçğıöşü-]+/i).filter(Boolean);
-  const modelCode = tokens.find(
-    (token) =>
-      token.length >= 3 && /[a-zçğıöşü]/i.test(token) && /\d/.test(token),
-  );
+function signatureOf(product: CatalogProduct): ProductSignature {
+  const colorless = product.name
+    .toLocaleLowerCase("tr-TR")
+    .replaceAll(COLOR_WORDS, " ");
 
-  const identity =
-    modelCode ??
-    // Model kodu yoksa ilk 3 anlamlı kelime. 3 seçildi çünkü pazaryerleri
-    // başlığın kuyruğuna farklı pazarlama kelimeleri ekliyor
-    // ("... Bluetooth Kulaklık" vs "... Kulakiçi Kulaklık TWS").
-    tokens
-      .filter((token) => token.length >= 3)
-      .slice(0, 3)
-      .join("-");
+  const rawTokens = colorless.split(/[^0-9a-zçğıöşü-]+/i).filter(Boolean);
 
-  const variants = [...colorless.matchAll(VARIANT_WORDS)]
-    .map((match) => match[1].replaceAll(/\s+/g, ""))
-    .sort()
-    .join("-");
+  return {
+    product,
+    brand: isKnownBrand(product.brand)
+      ? product.brand!.toLocaleLowerCase("tr-TR")
+      : "",
+    modelCode:
+      rawTokens.find(
+        (token) =>
+          token.length >= 3 && /[a-zçğıöşü]/i.test(token) && /\d/.test(token),
+      ) ?? null,
+    variants: [...colorless.matchAll(VARIANT_WORDS)]
+      .map((match) => match[1].replaceAll(/\s+/g, ""))
+      .sort()
+      .join("-"),
+    /**
+     * Rakam içeren her token. Sıralanır çünkü "(-2.5)" başlıkta "-2" ve "5"
+     * olarak iki parçaya bölünüyor; sıra bağımlılığı gereksiz fark üretirdi.
+     */
+    numbers: rawTokens
+      .filter((token) => /\d/.test(token))
+      .sort()
+      .join(" "),
+    /**
+     * Sayılar kısa da olsa TUTULUR: "2 kişilik" ile "4 kişilik" kamp
+     * sandalyesini ayıran tek işaret o rakamdır. Uzunluk eşiğine takılsalardı
+     * iki ayrı ürün tek ürün sanılırdı.
+     */
+    tokens: new Set(
+      rawTokens.filter((token) => token.length >= 3 || /^\d+$/.test(token)),
+    ),
+  };
+}
 
-  return `${brand}::${identity}::${variants}`;
+/**
+ * Kısa başlığın kelimelerinin ne kadarı uzun başlıkta geçiyor.
+ *
+ * Jaccard yerine kapsama oranı kullanılıyor: satıcı adı eklendiğinde uzun
+ * başlık şişer, Jaccard düşer ve eşleşme kaçar. Kapsama oranı ortak çekirdeğe
+ * bakar, bu yüzden önek eklemelerine dayanıklıdır.
+ */
+function containment(a: Set<string>, b: Set<string>): number {
+  const [small, large] = a.size <= b.size ? [a, b] : [b, a];
+  if (small.size === 0) return 0;
+
+  let common = 0;
+  for (const token of small) if (large.has(token)) common += 1;
+
+  return common / small.size;
+}
+
+/** Ortak çekirdeğin anlamlı sayılması için gereken en az kelime sayısı. */
+const MIN_TOKENS_FOR_MATCH = 4;
+
+/** Kelime kümesi eşleşmesinin aynı ürün sayılması için gereken oran. */
+const SAME_PRODUCT_CONTAINMENT = 0.85;
+
+/**
+ * İki listeleme aynı ürünü mü gösteriyor?
+ *
+ * KESİN AYIRICI: model kodları. İkisinde de model kodu varsa karar yalnızca
+ * ona ve varyant kelimelerine göre verilir; başlıkların ne kadar benzediği
+ * önemli değildir. "Logitech G305 Kablosuz Oyuncu Mouse" ile "Logitech G502
+ * Kablosuz Oyuncu Mouse" tek kelime dışında aynıdır ama ayrı ürünlerdir —
+ * yalnızca kelime benzerliğine bakan bir ölçüt bunları birleştirirdi.
+ *
+ * Model kodu yoksa kapsama oranına düşülür. Eşik yüksek (0,85) ve en az 4
+ * kelimelik ortak çekirdek şartı var: kısa, jenerik başlıkların birbirine
+ * karışması, aynı ürünün iki kez görünmesinden daha zararlıdır.
+ */
+function isSameProduct(a: ProductSignature, b: ProductSignature): boolean {
+  // Doğrulanmış markalar çelişiyorsa ayrı ürünlerdir.
+  if (a.brand && b.brand && a.brand !== b.brand) return false;
+
+  if (a.modelCode && b.modelCode) {
+    return a.modelCode === b.modelCode && a.variants === b.variants;
+  }
+
+  /**
+   * İKİSİNDE DE sayı varsa ve sayılar farklıysa ayrı ürünlerdir.
+   *
+   * "İkisinde de" şartı önemli: bir başlıkta sayı olup diğerinde olmaması
+   * (satıcının model numarasını yazmaması) fark değil, eksiklik olabilir —
+   * o durumda kelime kapsamasına düşülür.
+   */
+  if (a.numbers && b.numbers && a.numbers !== b.numbers) return false;
+
+  if (a.variants !== b.variants) return false;
+  if (Math.min(a.tokens.size, b.tokens.size) < MIN_TOKENS_FOR_MATCH) return false;
+
+  return containment(a.tokens, b.tokens) >= SAME_PRODUCT_CONTAINMENT;
 }
 
 /**
@@ -160,6 +314,16 @@ function productKey(product: CatalogProduct): string {
  */
 /** Güvenilirlik eşikleri, sıkıdan gevşeğe denenir. */
 const REVIEW_THRESHOLDS = [20, 5, 1];
+
+/**
+ * Yorum verisi olmayan kaynaklarda kullanılan satıcı sayısı eşikleri.
+ *
+ * Sayılar yorum eşiklerinden çok daha küçük çünkü ölçek farklı: popüler bir
+ * ürünün 12.000 yorumu olabilir ama Türkiye'de onu satan mağaza sayısı nadiren
+ * 100'ü geçer. Ölçülen dağılımda (2026-07-28) tipik bir kategoride ürünlerin
+ * yarısı tek mağazada duruyor; 10+ mağaza gerçekten ayırt edici bir üst dilim.
+ */
+const SELLER_THRESHOLDS = [10, 5, 2];
 
 /** Bu puanın altındaki ürün hiçbir koşulda önerilmez. */
 const MIN_ACCEPTABLE_RATING = 2.5;
@@ -185,30 +349,103 @@ function filterLowConfidence(products: CatalogProduct[]): CatalogProduct[] {
    * Kademeli olmasının sebebi: niş kategorilerde hiçbir ürün 20 yoruma
    * ulaşmayabilir. Az yorumlu gerçek bir ürünü göstermek, hiç sonuç
    * göstermemekten iyidir.
+   *
+   * "Yeterli" ölçüsü gösterilecek ürün sayısıdır: 5 ürün göstereceksek 5 aday
+   * bırakan en sıkı eşiği seçeriz. Sabit 3 yazılırsa filtre 3 adayda durur ve
+   * gösterim limiti kaç olursa olsun kullanıcı 3 ürün görür.
    */
-  for (const threshold of REVIEW_THRESHOLDS) {
-    const trusted = acceptable.filter(
-      (product) => product.reviewCount >= threshold,
-    );
-    if (trusted.length >= 3) return trusted;
+  /**
+   * Ölçü küme genelinde seçilir: yorum varsa yorum sayısı, yoksa satıcı
+   * sayısı. Eşikler de o ölçüye ait olanlardır — yorum eşiğini (20) satıcı
+   * sayısına uygulamak, hemen her kategoride tüm adayları elerdi.
+   */
+  const hasReviews = acceptable.some((product) => product.reviewCount > 0);
+  const thresholds = hasReviews ? REVIEW_THRESHOLDS : SELLER_THRESHOLDS;
+  const trustOf = trustSignal(acceptable);
+
+  for (const threshold of thresholds) {
+    const trusted = acceptable.filter((product) => trustOf(product) >= threshold);
+    if (trusted.length >= MAX_RECOMMENDATIONS) return trusted;
   }
 
   return acceptable.length > 0 ? acceptable : products;
 }
 
 function dedupeByModel(products: CatalogProduct[]): CatalogProduct[] {
-  const cheapestByModel = new Map<string, CatalogProduct>();
-
+  /**
+   * 1. Aynı listeleme. Çoklu sorgu genişletmesiyle birlikte aynı ürün birden
+   *    fazla arama sonucundan gelebiliyor; bu ucuz eleme ikinci aşamanın
+   *    karşılaştırma sayısını da düşürür.
+   */
+  const byListing = new Map<string, CatalogProduct>();
   for (const product of products) {
-    const key = productKey(product);
-    const existing = cheapestByModel.get(key);
-
-    if (!existing || product.price < existing.price) {
-      cheapestByModel.set(key, product);
-    }
+    const id = recommendationId(product);
+    const existing = byListing.get(id);
+    if (!existing || product.price < existing.price) byListing.set(id, product);
   }
 
-  return [...cheapestByModel.values()];
+  /**
+   * 2. Aynı ürünün farklı başlıkları. İmzalar bir kez hesaplanır; karşılaştırma
+   *    çift çift yapıldığı için her üründe yeniden üretmek pahalı olurdu.
+   */
+  const kept: ProductSignature[] = [];
+  /** Her kazanan için aynı ürünün diğer mağazalardaki listelemeleri. */
+  const offers = new Map<number, CatalogProduct[]>();
+
+  for (const product of byListing.values()) {
+    const signature = signatureOf(product);
+    const match = kept.findIndex((other) => isSameProduct(signature, other));
+
+    if (match < 0) {
+      kept.push(signature);
+      continue;
+    }
+
+    const group = offers.get(match) ?? [];
+
+    // Aynı ürün: en ucuz satıcı kalır, yenilen taraf teklif olarak saklanır.
+    if (product.price < kept[match].product.price) {
+      group.push(kept[match].product);
+      kept[match] = signature;
+    } else {
+      group.push(product);
+    }
+
+    offers.set(match, group);
+  }
+
+  return kept.map((signature, index) => {
+    const group = offers.get(index);
+    if (!group?.length) return signature.product;
+
+    /**
+     * Aynı pazaryerinden birden fazla satıcı çıkabiliyor; kullanıcıya
+     * "MediaMarkt'ta 3 farklı fiyat" demek işe yaramaz. Pazaryeri başına en
+     * ucuzu bırakılır ve kazanan pazaryeri listeden düşer.
+     */
+    const cheapestPerMarketplace = new Map<Marketplace, CatalogProduct>();
+    for (const offer of group) {
+      if (offer.marketplace === signature.product.marketplace) continue;
+
+      const existing = cheapestPerMarketplace.get(offer.marketplace);
+      if (!existing || offer.price < existing.price) {
+        cheapestPerMarketplace.set(offer.marketplace, offer);
+      }
+    }
+
+    if (cheapestPerMarketplace.size === 0) return signature.product;
+
+    return {
+      ...signature.product,
+      otherOffers: [...cheapestPerMarketplace.values()]
+        .sort((a, b) => a.price - b.price)
+        .map((offer) => ({
+          marketplace: offer.marketplace,
+          price: offer.price,
+          productUrl: offer.productUrl,
+        })),
+    };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -224,11 +461,29 @@ function dedupeByModel(products: CatalogProduct[]): CatalogProduct[] {
 export function scoreProducts(
   candidates: CatalogProduct[],
   priority: PriorityMode = "balanced",
+  /**
+   * Kullanıcının söylediği bütçe. Doluysa fiyat bileşeni "ucuz olan kazanır"
+   * yerine "bütçeye YAKIN olan kazanır" hâline gelir.
+   *
+   * Neden gerekli: bütçe tabanı (bkz. fetch.ts) yeterli aday bırakmadığında
+   * devre dışı kalıyor ve eski skorlama devreye giriyordu. Sonuç uç noktaydı —
+   * 10.000 TL diyen kullanıcıya 278 TL'lik kulaklık öneriliyordu (gözlemlendi
+   * 2026-07-28). Taban bir SÜZGEÇ, bu ise SIRALAMA; ikisi olmadan bütçe
+   * havuz daraldığı anda tamamen unutuluyor.
+   */
+  budgetTarget: number | null = null,
 ): ScoredProduct[] {
   const products = filterLowConfidence(dedupeByModel(candidates));
   if (products.length === 0) return [];
 
-  const weights = WEIGHTS[priority];
+  /**
+   * Puanı olan tek bir aday bile varsa kalite bileşeni anlamlıdır; hiç yoksa
+   * o payı fiyat ile güvene dağıtan tabloya geçilir.
+   */
+  const hasRatings = products.some((product) => product.rating !== null);
+  const weights = (hasRatings ? WEIGHTS : WEIGHTS_WITHOUT_RATINGS)[priority];
+
+  const trustOf = trustSignal(products);
 
   const prices = products.map((product) => product.price);
   const minPrice = Math.min(...prices);
@@ -242,12 +497,9 @@ export function scoreProducts(
         rated.length
       : 4.0; // hiç puanlı ürün yoksa nötr varsayım
 
-  // Logaritmik doygunluğun tavanı: en çok yorum alan ürün.
-  const maxReviewCount = Math.max(
-    ...products.map((product) => product.reviewCount),
-    1,
-  );
-  const logMaxReviews = Math.log1p(maxReviewCount);
+  // Logaritmik doygunluğun tavanı: güven sinyali en yüksek olan ürün.
+  const maxTrust = Math.max(...products.map(trustOf), 1);
+  const logMaxTrust = Math.log1p(maxTrust);
 
   // Kalite bileşenini küme içinde normalize edebilmek için önce hepsini hesapla.
   const adjustedRatings = products.map((product) => {
@@ -266,17 +518,30 @@ export function scoreProducts(
   const maxAdjusted = Math.max(...adjustedRatings);
 
   const scored: ScoredProduct[] = products.map((product, index) => {
-    // 1. Fiyat: ucuz olan yüksek skor alır (ters normalizasyon).
-    const price = 1 - normalize(product.price, minPrice, maxPrice);
+    /**
+     * 1. Fiyat.
+     *
+     * Bütçe verilmişse ölçü YAKINLIK: tam bütçede 1, bütçenin iki katında ya
+     * da sıfıra yakınken 0. Bütçe yoksa eski davranış — ucuz olan kazanır.
+     *
+     * Bütçe önceliğinde de yakınlık kullanılır. "Bütçe benim için önemli"
+     * demek "bütçemi yok say" demek değildir; öncelik ağırlıklara zaten
+     * yansıyor (bkz. WEIGHTS).
+     */
+    const price =
+      budgetTarget !== null && budgetTarget > 0
+        ? 1 - clamp(Math.abs(product.price - budgetTarget) / budgetTarget, 0, 1)
+        : 1 - normalize(product.price, minPrice, maxPrice);
 
     // 2. Kalite: düzeltilmiş puanın küme içindeki konumu.
     const adjustedRating = adjustedRatings[index];
     const quality = normalize(adjustedRating, minAdjusted, maxAdjusted);
 
     // 3. Güven: logaritmik doygunluk. 10.000 yorumlu ürün, 1.000 yorumluya
-    //    10 kat değil, yalnızca ~1.3 kat üstünlük kurar.
+    //    10 kat değil, yalnızca ~1.3 kat üstünlük kurar. Aynı yumuşatma
+    //    satıcı sayısı için de geçerli.
     const confidence =
-      logMaxReviews > 0 ? Math.log1p(product.reviewCount) / logMaxReviews : 0;
+      logMaxTrust > 0 ? Math.log1p(trustOf(product)) / logMaxTrust : 0;
 
     const total = clamp(
       weights.price * price +
@@ -309,6 +574,17 @@ export function scoreProducts(
  * kullanıcının gördüğü liste kastedilir. Ürün hiçbir boyutta lider değilse
  * üstünlük iddia edilmez, sadece nötr bir tanım verilir.
  */
+/**
+ * Bir boyutta üstünlük iddiası ancak ürün orada TEK BAŞINA lider ise yapılır.
+ *
+ * Beraberlikte iddia edilmez. Puanı olmayan ürünlerin düzeltilmiş puanı küme
+ * ortalamasına eşitlendiği için niş kategorilerde üç ürün aynı anda "listedeki
+ * en yüksek puanlı" diyebiliyordu — üçü de aynı değere sahip olduğu hâlde.
+ */
+function isSoleLeader(values: number[], value: number, target: number): boolean {
+  return value === target && values.filter((other) => other === value).length === 1;
+}
+
 function buildReason(
   scored: ScoredProduct,
   rank: number,
@@ -316,51 +592,125 @@ function buildReason(
 ): string {
   const { breakdown, product } = scored;
 
+  /**
+   * Gerekçe metni HANGİ VERİYE dayandığını doğru söylemek zorunda.
+   *
+   * Akakçe puan/yorum vermiyor; o kümede "yorum puanı ve yorum sayısı
+   * değerlendirildi" demek düpedüz yanlış beyandı — hesaplanmamış bir şeyi
+   * iddia ediyordu. Küme puanlıysa eski cümleler, değilse satıcı sayısına
+   * dayanan cümleler kurulur.
+   */
+  const hasRatings = shown.some((entry) => entry.product.rating !== null);
+
   if (rank === 1) {
-    return "Fiyat, puan ve yorum sayısı birlikte değerlendirildiğinde listedeki en dengeli seçenek.";
+    return hasRatings
+      ? "Fiyat, puan ve yorum sayısı birlikte değerlendirildiğinde listedeki en dengeli seçenek."
+      : "Fiyatı ve kaç mağazada satıldığı birlikte değerlendirildiğinde listedeki en dengeli seçenek.";
   }
 
-  const isCheapest =
-    product.price === Math.min(...shown.map((entry) => entry.product.price));
-  if (isCheapest) {
+  const prices = shown.map((entry) => entry.product.price);
+  if (isSoleLeader(prices, product.price, Math.min(...prices))) {
     return "Listedeki en uygun fiyatlı seçenek; bütçeyi zorlamadan iş görür.";
   }
 
-  const isTopRated =
-    breakdown.adjustedRating ===
-    Math.max(...shown.map((entry) => entry.breakdown.adjustedRating));
-  if (isTopRated) {
+  // --- Puansız küme (fiyat karşılaştırma kaynağı) ---------------------------
+  if (!hasRatings) {
+    const sellers = shown.map((entry) => entry.product.sellerCount ?? 0);
+    const sellerCount = product.sellerCount ?? 0;
+
+    if (sellerCount > 1 && isSoleLeader(sellers, sellerCount, Math.max(...sellers))) {
+      return `Listede en çok mağazanın sattığı model (${sellerCount} satıcı); yaygın bulunuyor.`;
+    }
+
+    if (sellerCount > 1) {
+      return `${sellerCount} farklı mağazada satılıyor; fiyatı da listenin üst sıralarında değil.`;
+    }
+
+    return "Tek mağazada bulunuyor; listeye fiyatı ve kategoriye uygunluğuyla girdi.";
+  }
+
+  /**
+   * Puanı ya da yorumu olmayan ürün hakkında kalite iddiası KURULAMAZ.
+   *
+   * Bu ürünlerin `adjustedRating` değeri küme ortalamasına eşitlenir (Bayes
+   * kaydırmasının nötr varsayımı). O değeri gerçek bir puanmış gibi sunmak,
+   * hiç yorum almamış bir ürüne "listedeki en yüksek puanlı" dedirtiyordu.
+   */
+  if (product.rating === null || product.reviewCount === 0) {
+    return "Henüz yorum almamış; listeye fiyatı ve kategoriye uygunluğuyla girdi.";
+  }
+
+  const ratings = shown.map((entry) => entry.breakdown.adjustedRating);
+  if (isSoleLeader(ratings, breakdown.adjustedRating, Math.max(...ratings))) {
     return `Listedeki en yüksek puanlı seçenek (düzeltilmiş puan ${breakdown.adjustedRating.toFixed(1)}).`;
   }
 
-  const isMostReviewed =
-    product.reviewCount ===
-    Math.max(...shown.map((entry) => entry.product.reviewCount));
-  if (isMostReviewed) {
+  const reviews = shown.map((entry) => entry.product.reviewCount);
+  if (isSoleLeader(reviews, product.reviewCount, Math.max(...reviews))) {
     return "Listedeki en çok denenmiş model; yorum sayısı en yüksek olan seçenek.";
   }
 
-  // Hiçbir boyutta lider değil: iddia yok, sadece tanım.
-  return `${breakdown.adjustedRating.toFixed(1)} düzeltilmiş puanla bu bütçedeki dengeli alternatif.`;
+  /**
+   * Hiçbir boyutta lider değil.
+   *
+   * 5 ürün gösterildiğinde bu dala birden fazla ürün düşüyor; hepsine aynı
+   * cümleyi yazmak listeyi kopyala-yapıştır gösteriyordu. Onun yerine ürünün
+   * KENDİ bileşenleri içinde en güçlü olanı söylenir.
+   *
+   * Bu bir üstünlük iddiası DEĞİL: "listenin en ucuzu" demiyoruz (zaten değil,
+   * yukarıda elendi), "bu üründe fiyat tarafı ağır basıyor" diyoruz. Modülün
+   * kuralı burada da geçerli — hesaplanmamış hiçbir şey iddia edilmez.
+   */
+  const components = [
+    ["price", "fiyat tarafı"],
+    ["quality", "yorum puanı"],
+    ["confidence", "yorum sayısı"],
+  ] as const;
+
+  const leaning = components.reduce((best, entry) =>
+    breakdown[entry[0]] > breakdown[best[0]] ? entry : best,
+  )[1];
+
+  return `Bu seçenekte ${leaning} ağır basıyor; düzeltilmiş puanı ${breakdown.adjustedRating.toFixed(1)}.`;
+}
+
+/**
+ * Öneri kimliği.
+ *
+ * Oturumdaki "bu ürün gösterildi" takibi bu anahtarla yapılır, bu yüzden
+ * `RecommendedProduct.id` ile birebir aynı üretilmelidir — iki yerde ayrı
+ * kurulursa "başkalarını göster" hiçbir şeyi eleyemez.
+ */
+export function recommendationId(product: CatalogProduct): string {
+  return `${product.marketplace}:${product.externalId}`;
 }
 
 /**
  * Skorlanmış ürünleri arayüzün beklediği `RecommendedProduct` şekline çevirir.
  *
- * @param limit Kaç ürün döndürüleceği (varsayılan 3).
+ * @param limit Kaç ürün döndürüleceği (varsayılan `MAX_RECOMMENDATIONS`).
+ *              Havuz daha küçükse eldeki kadarı döner — az ürün göstermek,
+ *              hiç göstermemekten iyidir.
  */
 export function toRecommendations(
   scored: ScoredProduct[],
-  limit = 3,
+  limit = MAX_RECOMMENDATIONS,
+  /**
+   * Ürün kimliğine göre gerekçe metinleri — asistanın seçim katmanı doldurur
+   * (bkz. lib/chat/select.ts). Bir ürün için metin yoksa hesaplanmış gerekçeye
+   * düşülür, böylece seçim katmanı olmadan da liste eksiksiz açıklanır.
+   */
+  reasons: Record<string, string> = {},
 ): RecommendedProduct[] {
   const shown = scored.slice(0, limit);
 
   return shown.map((entry, index) => {
     const { product, breakdown } = entry;
     const rank = index + 1;
+    const id = recommendationId(product);
 
     return {
-      id: `${product.marketplace}:${product.externalId}`,
+      id,
       name: product.name,
       brand: product.brand,
       marketplace: product.marketplace,
@@ -369,10 +719,12 @@ export function toRecommendations(
       price: product.price,
       rating: product.rating,
       reviewCount: product.reviewCount,
+      sellerCount: product.sellerCount,
       fpScore: Number(breakdown.total.toFixed(4)),
       rank,
-      reason: buildReason(entry, rank, shown),
+      reason: reasons[id] ?? buildReason(entry, rank, shown),
       specs: product.specs,
+      otherOffers: product.otherOffers,
     };
   });
 }

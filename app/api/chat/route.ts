@@ -2,26 +2,54 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import {
+  answeredQuestionMessage,
   applyRefinement,
   applyUnderstanding,
   categoryPrompt,
+  cheaperThreshold,
   disallowedMessage,
   isResetRequest,
   offTopicMessage,
   pendingQuestion,
   productFilters,
   questionMessage,
+  quotaExhaustedMessage,
   recommendationMessage,
   resetState,
+  skipsShownProducts,
   stageFor,
   type ConversationState,
+  type Refinement,
 } from "@/lib/chat/conversation";
+import { answerProductQuestion } from "@/lib/chat/answer";
+import { readApiKey, type ApiKeyFailure } from "@/lib/chat/api-key";
 import { buildCategoryPlan, type CategoryPlan } from "@/lib/chat/plan";
 import { toCategoryKey } from "@/lib/chat/safety";
+import {
+  consumeQuota,
+  identityHash,
+  readQuota,
+  unlimitedQuota,
+} from "@/lib/chat/quota";
+import { selectProducts } from "@/lib/chat/select";
 import { getChatStore } from "@/lib/chat/session-store";
 import { toPriorityMode, understand } from "@/lib/chat/understand";
-import { fetchProducts } from "@/lib/products/fetch";
-import { scoreProducts, toRecommendations } from "@/lib/recommendation/score";
+import {
+  MAX_SEARCH_DEPTH,
+  MIN_EXPANSION_BUDGET_MS,
+  SCRAPE_BUDGET_MS,
+  fetchProducts,
+} from "@/lib/products/fetch";
+import type { CatalogProduct } from "@/lib/products/catalog";
+import { contradictsAnswers } from "@/lib/products/query";
+import {
+  MAX_RECOMMENDATIONS,
+  MIN_RECOMMENDATIONS,
+  recommendationId,
+  scoreProducts,
+  toRecommendations,
+  type ScoredProduct,
+} from "@/lib/recommendation/score";
 import type { ChatMessage, ChatResponseBody } from "@/types/chat";
 
 /**
@@ -48,13 +76,21 @@ import type { ChatMessage, ChatResponseBody } from "@/types/chat";
 /** Node.js çalışma zamanı gerekli: Prisma ve pg sürücüsü Edge'de çalışmaz. */
 export const runtime = "nodejs";
 
+/**
+ * Fonksiyonun üst süre sınırı (sn).
+ *
+ * Açıkça yazılması şart: `SCRAPE_BUDGET_MS` 14 sn ve buna Claude çağrıları ile
+ * veritabanı yazımı ekleniyor. Barındırma platformlarının varsayılan sınırı
+ * (Vercel'de 10 sn) bunun ALTINDA kalır ve bizim kendi bütçemiz dolmadan
+ * fonksiyon kesilir — kullanıcı yanıt yerine 504 görür. 30 sn, soğuk bir
+ * Akakçe sorgusunun (~10,6 sn) üstüne rahat pay bırakır.
+ */
+export const maxDuration = 30;
+
 const RequestSchema = z.object({
   sessionId: z.string().min(1).nullable(),
   message: z.string().trim().min(1).max(2000),
 });
-
-/** Döndürülecek en fazla ürün sayısı. */
-const RECOMMENDATION_LIMIT = 3;
 
 // ---------------------------------------------------------------------------
 // Hız sınırı
@@ -69,6 +105,20 @@ const RECOMMENDATION_LIMIT = 3;
  */
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX = 20;
+
+/**
+ * Kendi anahtarını getiren kullanıcının sınırı.
+ *
+ * Neden sınırsız DEĞİL: hız sınırı iki ayrı şeyi koruyor — bizim LLM
+ * maliyetimizi ve pazaryerlerine binen yükü. Kullanıcının anahtarı
+ * birincisini üstlenir, ikincisini değil. Her sohbet turu hâlâ Hepsiburada ve
+ * Amazon'a istek atıyor; orada saygılı davranma sorumluluğu bizde kalıyor
+ * (bkz. lib/products/scrapers/http.ts).
+ *
+ * Kullanıcıya vaat edilen "sınırsız soru" günlük kotayla ilgilidir; dakikalık
+ * tavan ikisinde de vardır, yalnızca yükselir.
+ */
+const RATE_LIMIT_MAX_OWN_KEY = 60;
 
 const globalForRate = globalThis as unknown as {
   biomatchRate?: Map<string, number[]>;
@@ -85,13 +135,13 @@ function clientKey(request: Request): string {
 }
 
 /** İstek sınır içindeyse true döner ve isteği kaydeder. */
-function allowRequest(key: string): boolean {
+function allowRequest(key: string, limit: number): boolean {
   const now = Date.now();
   const recent = (rateBuckets.get(key) ?? []).filter(
     (timestamp) => now - timestamp < RATE_LIMIT_WINDOW_MS,
   );
 
-  if (recent.length >= RATE_LIMIT_MAX) {
+  if (recent.length >= limit) {
     rateBuckets.set(key, recent);
     return false;
   }
@@ -113,6 +163,101 @@ function allowRequest(key: string): boolean {
 
 // ---------------------------------------------------------------------------
 
+/**
+ * Kullanıcının dışladığı markayı taşıyan ürünleri eler.
+ *
+ * Marka alanı yerine başlıkta da aranır: `extractBrand` bilinen bir marka
+ * bulamazsa başlığın ilk kelimesini marka sayıyor, bu yüzden satıcı adıyla
+ * başlayan listelemelerde gerçek marka yalnızca başlıkta kalabiliyor.
+ */
+function hasExcludedBrand(
+  product: CatalogProduct,
+  excludedBrands: string[],
+): boolean {
+  if (excludedBrands.length === 0) return false;
+
+  const haystack = `${product.brand ?? ""} ${product.name}`.toLocaleLowerCase(
+    "tr-TR",
+  );
+  return excludedBrands.some((brand) => haystack.includes(brand));
+}
+
+/**
+ * Cevaplanmış soruları seçim katmanının okuyabileceği satırlara çevirir.
+ *
+ * Ham `{ usage: "kids" }` yerine "Kullanım alanı? → Çocuk" veriliyor: değer
+ * anahtarları modele hiçbir şey anlatmıyor, kullanıcının gördüğü metin ise
+ * sorunun bağlamını da taşıyor.
+ */
+function preferenceLines(
+  plan: CategoryPlan,
+  answers: Record<string, string>,
+): string[] {
+  const lines: string[] = [];
+
+  for (const question of plan.questions) {
+    const value = answers[question.id];
+    if (!value) continue;
+
+    const option = question.options.find((entry) => entry.value === value);
+    if (!option) continue;
+
+    lines.push(`${question.prompt} → ${option.label}`);
+  }
+
+  return lines;
+}
+
+/**
+ * Bu turda kaç ürün gösterilebileceğinin alt/üst sınırı.
+ *
+ * Kullanıcı açıkça sayı söylediyse aralık tek bir değere iner — istediği kadar
+ * ürün görür, ne eksik ne fazla. Söylemediyse otomatik aralık geçerlidir ve
+ * aradaki sayıya kaliteye bakarak seçim katmanı karar verir.
+ */
+function countRange(requested: number | null | undefined): {
+  min: number;
+  max: number;
+} {
+  if (typeof requested === "number" && requested >= 1) {
+    return { min: requested, max: requested };
+  }
+
+  return { min: MIN_RECOMMENDATIONS, max: MAX_RECOMMENDATIONS };
+}
+
+/**
+ * Skorlanmış listeyi seçim katmanının verdiği sıraya dizer.
+ *
+ * Seçim boşsa ya da hiçbir kimlik tutmuyorsa liste OLDUĞU GİBİ döner — seçim
+ * katmanı bir iyileştirmedir, onsuz da gösterilecek bir sıralama var.
+ */
+function orderBySelection(
+  scored: ScoredProduct[],
+  ids: string[],
+): ScoredProduct[] {
+  if (ids.length === 0) return scored;
+
+  const byId = new Map(
+    scored.map((entry) => [recommendationId(entry.product), entry]),
+  );
+
+  const picked = ids
+    .map((id) => byId.get(id))
+    .filter((entry): entry is ScoredProduct => entry !== undefined);
+
+  return picked.length > 0 ? picked : scored;
+}
+
+/**
+ * Gösterim geçmişinin üst sınırı.
+ *
+ * Uzun bir oturumda her tur 5 kimlik ekliyor; sınırsız bırakmak JSONB satırını
+ * şişirir. En yeniler tutulur — eski turlardaki ürünlerin tekrar çıkması,
+ * geçmişin sonsuza dek büyümesinden daha kabul edilebilir.
+ */
+const MAX_SHOWN_HISTORY = 100;
+
 function assistantMessage(
   content: string,
   extras: Pick<ChatMessage, "recommendations" | "quickReplies"> = {},
@@ -127,8 +272,16 @@ function assistantMessage(
 }
 
 export async function POST(request: Request): Promise<Response> {
+  /**
+   * Kullanıcının kendi anahtarı. Bu değer hiçbir yere YAZILMAZ: veritabanına,
+   * oturuma ve loga değil. Yalnızca bu turdaki LLM çağrılarına verilir.
+   */
+  const apiKey = readApiKey(request);
+
   // --- 0. Hız sınırı --------------------------------------------------------
-  if (!allowRequest(clientKey(request))) {
+  const limit = apiKey ? RATE_LIMIT_MAX_OWN_KEY : RATE_LIMIT_MAX;
+
+  if (!allowRequest(clientKey(request), limit)) {
     return NextResponse.json(
       { error: "Çok fazla istek gönderdin. Bir dakika sonra tekrar dener misin?" },
       { status: 429, headers: { "retry-after": "60" } },
@@ -164,12 +317,60 @@ export async function POST(request: Request): Promise<Response> {
     const wasReset = isResetRequest(message);
     let reply: ChatMessage | null = null;
 
+    /**
+     * Bu mesajdan ÖNCE tavsiye verilmiş miydi?
+     *
+     * NLU'ya bağlam olarak gider: bu bilgi olmadan "Başka seçenek var mı?"
+     * bağlamsız görünüp konu dışı sayılıyor ve sohbet kesiliyordu.
+     *
+     * Değer şimdi alınmalı — `applyUnderstanding` kategori değiştiğinde
+     * gösterim geçmişini temizliyor.
+     */
+    const hadRecommendation = state.shownIds.length > 0;
+    let refinement: Refinement = "none";
+    /** Kullanıcının anahtarı reddedildiyse sebebi — yanıtla birlikte bildirilir. */
+    let apiKeyFailure: ApiKeyFailure = null;
+    /** Kota bu turda bittiyse arayüz API anahtarı seçeneğini öne çıkarır. */
+    let quotaExhausted = false;
+
+    /**
+     * Günlük kota. Kendi anahtarını getiren kullanıcı sayaçtan hiç geçmez.
+     *
+     * Kimlik olarak IP'nin kendisi DEĞİL, tuzlanmış özeti kullanılır
+     * (bkz. lib/chat/quota.ts).
+     */
+    const quotaId = identityHash(clientKey(request));
+    const quota = apiKey ? unlimitedQuota() : await readQuota(quotaId);
+
+    /**
+     * ERKEN KAPI: kullanıcının aktif bir araması yokken hakkı bitmişse, bu
+     * mesaj ancak yeni bir arama başlatıyor olabilir. LLM'e hiç gitmeden
+     * reddediyoruz — biten kota için para harcamanın anlamı yok.
+     */
+    if (!quota.allowed && state.plan === null) {
+      const { content, quickReplies } = quotaExhaustedMessage(quota.limit);
+
+      return NextResponse.json({
+        sessionId: state.id,
+        stage: stageFor(state),
+        message: assistantMessage(content, { quickReplies }),
+        quotaExhausted: true,
+      } satisfies ChatResponseBody);
+    }
+
     if (wasReset) {
       state = resetState(state);
     } else {
       // --- 3-4. Anla ------------------------------------------------------
       const asked = pendingQuestion(state);
-      const understanding = await understand(message, asked);
+      const understanding = await understand(
+        message,
+        asked,
+        hadRecommendation,
+        apiKey,
+      );
+
+      apiKeyFailure = understanding.apiKeyFailure;
 
       // --- 5. Alışveriş dışı niyetler --------------------------------------
       // Durum DEĞİŞTİRİLMEZ: konu dışı bir mesaj sohbetin ilerleyişini bozmamalı.
@@ -199,18 +400,50 @@ export async function POST(request: Request): Promise<Response> {
          */
         const answeringPendingQuestion = asked !== null && understanding.answer !== null;
 
-        if (understanding.categoryLabel && !answeringPendingQuestion) {
+        /**
+         * Liste değiştirme isteği yeni bir ürün talebi DEĞİLDİR.
+         * `understand` bunu zaten null'lıyor; buradaki kontrol niyeti
+         * orkestrasyon katmanında da görünür kılıyor.
+         */
+        if (
+          understanding.categoryLabel &&
+          !answeringPendingQuestion &&
+          understanding.refinement === "none"
+        ) {
           const incomingKey = toCategoryKey(understanding.categoryLabel);
 
           // Aynı kategoriyse planı yeniden üretmeye gerek yok.
           if (incomingKey && incomingKey !== state.productCategory) {
-            const result = await buildCategoryPlan(understanding.categoryLabel);
-
-            if (result.disallowed) {
-              const { content, quickReplies } = disallowedMessage();
+            /**
+             * GEÇ KAPI: mevcut aramasına devam eden kullanıcı erken kapıdan
+             * geçmişti; burada YENİ bir arama başlatmak istiyor. Hakkı yoksa
+             * mevcut sohbeti bozmadan reddedilir.
+             */
+            if (!quota.allowed) {
+              const { content, quickReplies } = quotaExhaustedMessage(quota.limit);
               reply = assistantMessage(content, { quickReplies });
+              quotaExhausted = true;
             } else {
-              newPlan = result.plan;
+              const result = await buildCategoryPlan(
+                understanding.categoryLabel,
+                apiKey,
+              );
+
+              apiKeyFailure = apiKeyFailure ?? result.apiKeyFailure ?? null;
+
+              if (result.disallowed) {
+                const { content, quickReplies } = disallowedMessage();
+                reply = assistantMessage(content, { quickReplies });
+              } else {
+                newPlan = result.plan;
+
+                /**
+                 * Hak burada harcanır: plan gerçekten kuruldu, yani yeni bir
+                 * ürün araması başladı. Reddedilen ya da üretilemeyen
+                 * aramalar kullanıcının hakkını yemez.
+                 */
+                if (newPlan && !apiKey) await consumeQuota(quotaId);
+              }
             }
           }
         }
@@ -219,8 +452,43 @@ export async function POST(request: Request): Promise<Response> {
           // --- 7. Duruma uygula ------------------------------------------
           state = applyUnderstanding(state, understanding, asked, newPlan);
 
-          const refined = applyRefinement(state, message);
-          if (refined) state = refined;
+          refinement = understanding.refinement;
+          state = applyRefinement(state, refinement, understanding.excludeBrand);
+
+          /**
+           * Kullanıcı seçim yapmak yerine SORU sorduysa önce ona cevap ver.
+           *
+           * Durum ilerlemez: `understanding.answer` bu durumda null olduğu
+           * için `applyUnderstanding` hiçbir tercih kaydetmedi. Yanıtın
+           * sonunda bekleyen soru yeniden sorulur, böylece kullanıcı akışın
+           * neresinde olduğunu kaybetmez.
+           */
+          if (understanding.question) {
+            const { text, apiKeyFailure: answerKeyFailure } =
+              await answerProductQuestion(
+                understanding.question,
+                state.plan,
+                pendingQuestion(state),
+                apiKey,
+                /**
+                 * Ekrandaki liste soruya bağlam olarak gider. Bu olmadan
+                 * "bu 4'ünden hangisini önerirsin?" sorusuna cevap
+                 * verilemiyordu — model neyin arasından seçeceğini bilmiyordu.
+                 */
+                state.lastRecommendations ?? [],
+                state.preferences.priority ?? null,
+              );
+
+            apiKeyFailure = apiKeyFailure ?? answerKeyFailure;
+
+            const { content, quickReplies } = answeredQuestionMessage(
+              text,
+              state,
+              pendingQuestion(state),
+            );
+
+            reply = assistantMessage(content, { quickReplies });
+          }
         }
       }
     }
@@ -241,28 +509,209 @@ export async function POST(request: Request): Promise<Response> {
 
         reply = assistantMessage(content, { quickReplies });
       } else {
-        // --- Tavsiye aşaması: getir -> skorla -> ilk 3 --------------------
+        // --- Tavsiye aşaması: getir -> skorla -> en iyi N ------------------
         // stageFor bu dalda planın dolu olduğunu garanti eder.
         const plan = state.plan!;
 
-        const { products, relaxed } = await fetchProducts({
-          plan,
+        const alreadyShown = new Set(state.shownIds);
+
+        /** Havuzu verilen derinlikte kurar, filtreler ve sıralar. */
+        const buildList = async (searchDepth: number, budgetMs: number) => {
+          const { products, relaxed, marketplaces, failures } = await fetchProducts({
+            plan,
+            budgetMin: state.budgetMin,
+            budgetMax: state.budgetMax,
+            preferences: productFilters(state),
+            searchDepth,
+            budgetMs,
+          });
+
+          /**
+           * Marka dışlaması `fetchProducts`'ın İÇİNDE değil, DIŞINDA uygulanır.
+           *
+           * Sebep: fetchProducts sonuç bulamazsa filtreleri kademeli gevşetiyor.
+           * Marka dışlaması oraya konsaydı, "Logitech olmasın" diyen kullanıcıya
+           * sonuç azaldığında yeniden Logitech gösterilirdi. Kullanıcının açık
+           * bir "hayır"ı gevşetilecek bir tercih değildir.
+           */
+          /**
+           * "Daha ucuzları göster" isteğinde fiyat tavanı da burada uygulanır —
+           * yine `fetchProducts`'ın DIŞINDA, aynı sebeple: içeride olsaydı
+           * sonuç azaldığında gevşetilir ve kullanıcı "daha ucuz" isteğine
+           * karşılık daha pahalı ürünler görürdü.
+           */
+          const priceCeiling =
+            refinement === "cheaper" ? cheaperThreshold(state) : null;
+
+          /**
+           * Kullanıcının cevabıyla AÇIKÇA çelişen ürünler burada elenir —
+           * yine `fetchProducts`'ın dışında.
+           *
+           * Sebep marka dışlamasıyla aynı: fetchProducts sonuç bulamazsa
+           * tercihleri gevşetiyor. "Kulak üstü" diyen kullanıcıya, aday
+           * azaldığında kulak içi kulaklık göstermek onu duymamaktır.
+           * Kullanıcının açık bir seçimi gevşetilecek bir tercih değildir.
+           */
+          const answers = productFilters(state);
+
+          const candidates = products.filter(
+            (product) =>
+              !hasExcludedBrand(product, state.excludedBrands) &&
+              (priceCeiling === null || product.price < priceCeiling) &&
+              !contradictsAnswers(product.name, plan, answers),
+          );
+
+          const scored = scoreProducts(
+            candidates,
+            toPriorityMode(state.preferences.priority),
+            state.budgetMax,
+          );
+
+          console.info(
+            `[pool] havuz=${products.length} marka süzgeci sonrası=${candidates.length} ` +
+              `skorlama sonrası=${scored.length} (gevşetme: ${relaxed})`,
+          );
+
+          /**
+           * "Başkalarını göster" isteğinde daha önce gösterilenler elenir.
+           * Bu eleme olmadan aynı sorgu aynı önbelleği okuyup aynı skorları
+           * üretiyor ve kullanıcı beğenmediğini söylediği listeyi tekrar
+           * görüyordu.
+           */
+          const eligible = skipsShownProducts(refinement)
+            ? scored.filter(
+                (entry) => !alreadyShown.has(recommendationId(entry.product)),
+              )
+            : scored;
+
+          return { eligible, relaxed, marketplaces, failures };
+        };
+
+        let searchDepth = state.searchDepth;
+
+        const startedAt = Date.now();
+        let list = await buildList(searchDepth, SCRAPE_BUDGET_MS);
+
+        /**
+         * Havuz inceldi ve kullanılmamış alternatif arama ifadesi var:
+         * bir kademe derinleş.
+         *
+         * Neden baştan üç sayfa çekilmiyor: ölçüm (2026-07-28) üç ardışık
+         * sorgunun host aralığıyla birlikte 10,2 sn sürdüğünü gösterdi — 6 sn'lik
+         * bütçenin çok üstü. İlk tavsiye hızlı kalmalı.
+         *
+         * Genişletme İKİNCİ bir bütçe açmaz; ilk çağrının harcadığı süre
+         * düşülür. Aksi halde belgelenen 6 sn'lik sınır sessizce 12 sn olurdu.
+         *
+         * Tek kademe artırılır: kullanıcıyı bir turda iki ek sayfa kadar
+         * bekletmemek için. Havuz yine yetmezse sonraki tur bir kademe daha açar.
+         */
+        const remainingBudget = SCRAPE_BUDGET_MS - (Date.now() - startedAt);
+
+        if (
+          list.eligible.length < MAX_RECOMMENDATIONS &&
+          searchDepth < MAX_SEARCH_DEPTH &&
+          remainingBudget >= MIN_EXPANSION_BUDGET_MS
+        ) {
+          searchDepth += 1;
+          list = await buildList(searchDepth, remainingBudget);
+        }
+
+        /**
+         * Seçim katmanı: tercihleri havuz ÜZERİNDE uygular.
+         *
+         * Akakçe'ye sorgu sade gittiği için (bkz. `queryStyle`) arama kutusu
+         * artık eleme yapmıyor. "Çocuk için" cevabı buraya kadar taşınıyor ve
+         * eleme burada oluyor. Başarısız olursa skor sırası aynen kullanılır.
+         */
+        const selection = await selectProducts({
+          categoryLabel: plan.label,
+          preferences: preferenceLines(plan, state.preferences),
           budgetMin: state.budgetMin,
           budgetMax: state.budgetMax,
-          preferences: productFilters(state),
+          candidates: list.eligible.map((entry) => ({
+            id: recommendationId(entry.product),
+            name: entry.product.name,
+            brand: entry.product.brand,
+            price: entry.product.price,
+            sellerCount: entry.product.sellerCount,
+          })),
+          ...countRange(state.requestedCount),
+          apiKey,
         });
 
-        const scored = scoreProducts(
-          products,
-          toPriorityMode(state.preferences.priority),
+        apiKeyFailure = apiKeyFailure ?? selection.apiKeyFailure ?? null;
+
+        console.info(
+          `[select] ${selection.source} — ${list.eligible.length} adaydan ` +
+            `${selection.ids.length} seçildi.`,
         );
-        const recommendations = toRecommendations(scored, RECOMMENDATION_LIMIT);
+
+        /**
+         * Gösterim sınırı seçim katmanının KARARIDIR, sabit değil.
+         *
+         * `selection.ids.length` zaten aralığa sıkıştırılmış hâlde geliyor;
+         * burada tekrar bir üst sınır uygulamak modelin "bu üçü yeterince
+         * iyi" kararını ya da kullanıcının açık isteğini ezerdi.
+         */
+        const recommendations = toRecommendations(
+          orderBySelection(list.eligible, selection.ids),
+          selection.ids.length || countRange(state.requestedCount).max,
+          selection.reasons,
+        );
 
         const { content, quickReplies } = recommendationMessage(
           state,
           recommendations,
-          relaxed,
+          list.relaxed,
+          refinement,
+          list.marketplaces,
+          selection.source,
+          /**
+           * "Hiç ürün dönmedi VE tek bir kaynak bile başarılı olmadı" —
+           * yani boşluğun sebebi kullanıcının kriterleri değil, arıza.
+           *
+           * İki şart da gerekli: hata alan ama başka bir kaynağın sonuç
+           * döndürdüğü tur, kullanıcı için başarılı bir turdur.
+           */
+          list.marketplaces.length === 0 && list.failures.length > 0,
         );
+
+        // Bir sonraki "başkalarını göster" yenisini bulabilsin.
+        state = {
+          ...state,
+          shownIds: [
+            ...state.shownIds,
+            ...recommendations.map((product) => product.id),
+          ].slice(-MAX_SHOWN_HISTORY),
+          // Açılan derinlik korunur; sonraki turlar geniş havuzla devam eder.
+          searchDepth,
+          /**
+           * Liste bir sonraki turda SORU BAĞLAMI olarak kullanılacak:
+           * "hangisini önerirsin", "2 numara neden daha pahalı".
+           */
+          /**
+           * BOŞ liste kaydı EZMEZ.
+           *
+           * `lastRecommendations` "kullanıcının en son GÖRDÜĞÜ liste" demek;
+           * sonuçsuz bir tur onun ne gördüğünü değiştirmez. Ezilmesine izin
+           * verildiğinde şu oluyordu: "daha ucuzları göster" sonuç bulamıyor,
+           * kayıt boşalıyor, kullanıcı isteği tekrarladığında fiyat tavanı
+           * hesaplanamıyor ve bu kez daha PAHALI ürünler geliyordu.
+           */
+          lastRecommendations:
+            recommendations.length > 0
+              ? recommendations.map((product) => ({
+                  id: product.id,
+                  rank: product.rank,
+                  name: product.name,
+                  brand: product.brand,
+                  price: product.price,
+                  sellerCount: product.sellerCount,
+                  fpScore: product.fpScore,
+                }))
+              : (state.lastRecommendations ?? []),
+        };
 
         reply = assistantMessage(content, { recommendations, quickReplies });
       }
@@ -285,6 +734,9 @@ export async function POST(request: Request): Promise<Response> {
       sessionId: state.id,
       stage,
       message: reply,
+      // Yalnızca sorun varsa alan doldurulur; arayüz buna göre uyarı gösterir.
+      ...(apiKeyFailure ? { apiKeyFailure } : {}),
+      ...(quotaExhausted ? { quotaExhausted: true } : {}),
     };
 
     return NextResponse.json(body);

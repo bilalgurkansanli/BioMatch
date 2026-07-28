@@ -1,5 +1,10 @@
+import { marketplaceLabel } from "@/lib/marketplaces";
 import { formatPrice } from "@/lib/utils";
-import type { ConversationStage, RecommendedProduct } from "@/types/chat";
+import type {
+  ConversationStage,
+  Marketplace,
+  RecommendedProduct,
+} from "@/types/chat";
 
 import type { CategoryPlan, PlanQuestion } from "./plan";
 import type { Understanding } from "./understand";
@@ -36,18 +41,141 @@ export interface ConversationState {
   budgetMax: number | null;
   /** Plan sorularının cevapları + "priority" ve "budget" anahtarları. */
   preferences: Record<string, string>;
+  /**
+   * Bu oturumda gösterilmiş ürün kimlikleri (`marketplace:externalId`).
+   *
+   * "Başkalarını göster" isteğinin taşıyıcısı: bu liste olmadan aynı sorgu
+   * aynı önbelleği okuyup aynı skorları üretiyor ve kullanıcı beğenmediğini
+   * söylediği listeyi tekrar görüyordu.
+   *
+   * Boş olması aynı zamanda "henüz tavsiye verilmedi" demektir; NLU'ya
+   * bağlam olarak bu bilgi gider.
+   */
+  shownIds: string[];
+  /** Kullanıcının dışladığı markalar, karşılaştırma için küçük harfe çevrilmiş. */
+  excludedBrands: string[];
+  /**
+   * Havuzu kurarken kaç ALTERNATİF arama ifadesinin de çalıştırıldığı.
+   *
+   * 0 ile başlar (tek sorgu, hızlı). Kullanıcı daha fazla ürün isteyip havuz
+   * yetmediğinde bir artar ve o oturum boyunca korunur — genişletilmiş havuzu
+   * her turda yeniden daraltmak, kullanıcıyı gördüğü ürünlere geri götürürdü.
+   */
+  searchDepth: number;
+  /**
+   * Kullanıcının açıkça istediği ürün sayısı; söylemediyse null.
+   *
+   * Oturum boyunca KORUNUR: "6 tane göster" dedikten sonra "başkalarını
+   * göster" diyen kullanıcı yine altı ürün bekler, sayıyı her turda yeniden
+   * söylemek zorunda kalmamalı. Yeni bir ürün aramasına geçildiğinde
+   * `resetState` ile temizlenir.
+   */
+  requestedCount?: number | null;
+  /**
+   * SON turda gösterilen ürünlerin kısa hâli.
+   *
+   * Neden state'te duruyor: kullanıcı listeyi gördükten sonra onun HAKKINDA
+   * soru soruyor — "bu 4'ünden hangisini önerirsin?", "2 numara neden daha
+   * pahalı?". Cevap katmanının elinde ürünler yoksa bu sorulara "bunu tam
+   * olarak açıklayamadım" demekten başka seçeneği kalmıyordu.
+   *
+   * `shownIds` bu iş için yetmez: o yalnızca kimlik taşır, ad/fiyat taşımaz.
+   *
+   * Yalnızca EN SON liste tutulur, biriktirilmez — geçmiş listelerin hepsini
+   * saklamak JSONB satırını şişirir ve kullanıcı zaten ekrandakini soruyor.
+   */
+  lastRecommendations?: ShownProduct[];
 }
 
-/** Her kategoride sorulan ortak öncelik sorusu. */
-const PRIORITY_QUESTION: PlanQuestion = {
-  id: "priority",
-  prompt: "Seçerken hangisi senin için daha ağır basıyor?",
-  options: [
-    { label: "Bütçe — uygun fiyat", value: "budget" },
-    { label: "Dengeli olsun", value: "balanced" },
-    { label: "Performans — en iyisi", value: "performance" },
-  ],
-};
+/**
+ * Cevap katmanına taşınan ürün özeti.
+ *
+ * Görsel, bağlantı ve gerekçe metni BİLİNÇLİ olarak dışarıda: soruyu
+ * yanıtlamak için gerekmiyorlar ve her turda JSONB'ye yazılacak veriyi
+ * gereksiz büyütüyorlar.
+ */
+export interface ShownProduct {
+  id: string;
+  rank: number;
+  name: string;
+  brand: string | null;
+  price: number;
+  sellerCount?: number;
+  /** 0–1 arası F/P skoru; kartta yüzde olarak gösterilen değer. */
+  fpScore: number;
+}
+
+/**
+ * Tavsiye verildikten SONRA gelen mesajın ne istediği.
+ *
+ * Bunlar yeni bir ürün talebi değildir; mevcut listeyi değiştirme isteğidir.
+ * Ayrı bir alan olarak taşınmalarının sebebi, kategori çıkarımının önüne
+ * geçmeleri gerekmesi — "bunları beğenmedim" bir ürün adı değildir.
+ */
+export type Refinement =
+  | "none"
+  /** "beğenmedim", "başkaları", "başka seçenek var mı" */
+  | "show_other"
+  /** "daha ucuzları göster" */
+  | "cheaper"
+  /** "bütçemi artırayım" */
+  | "raise_budget"
+  /** "Logitech olmasın" — `excludeBrand` ile birlikte gelir */
+  | "exclude_brand"
+  /** "en baştan göster" — gösterilenler listesi temizlenir */
+  | "show_again";
+
+/**
+ * Bu iyileştirmede daha önce gösterilen ürünler atlanmalı mı?
+ *
+ * `exclude_brand` atlamaz: kullanıcı "Logitech olmasın" derken beğendiği
+ * diğer ürünlerin kaybolmasını istemez, yalnızca o markanın çıkmasını ister.
+ */
+export function skipsShownProducts(refinement: Refinement): boolean {
+  return (
+    refinement === "show_other" ||
+    refinement === "cheaper" ||
+    refinement === "raise_budget"
+  );
+}
+
+/**
+ * "Daha ucuzları göster" isteğinde ürünlerin ALTINDA kalması gereken fiyat.
+ *
+ * Neden gerekli: bu istek eskiden yalnızca sıralama önceliğini `budget` yapıyor,
+ * fiyata hiçbir sınır koymuyordu. Gösterilenler de atlandığı için elde yalnızca
+ * DAHA PAHALI ürünler kalıyor ve "daha ucuzları göster" diyen kullanıcıya 479
+ * TL'lik listeden sonra 1.724 TL'lik ürünler gösteriliyordu — istek tam tersine
+ * çalışıyordu (gözlemlendi 2026-07-28).
+ *
+ * Ölçüt gösterilen listenin EN UCUZU: kullanıcı "daha ucuz" derken ekranda
+ * gördüğü en iyi fiyatı kastediyor. Ortalamayı almak, listede zaten gördüğü
+ * ürünleri "daha ucuz" diye geri gösterirdi.
+ *
+ * `budgetMax` alanına yazılmamasının sebebi: bütçe filtresinde %10 tolerans var
+ * (bkz. fetch.ts, BUDGET_TOLERANCE). Tolerans burada zararlı — "daha ucuz"
+ * isteğinde %10 yukarı taşma, isteğin kendisini geçersiz kılar.
+ */
+export function cheaperThreshold(state: ConversationState): number | null {
+  const prices = (state.lastRecommendations ?? []).map((product) => product.price);
+  return prices.length > 0 ? Math.min(...prices) : null;
+}
+
+/**
+ * Fiyat/performans önceliğini tutan tercih anahtarı.
+ *
+ * ARTIK KULLANICIYA SORULMUYOR. Eskiden "Seçerken hangisi senin için daha ağır
+ * basıyor? Bütçe / Dengeli / Performans" diye soruluyordu; soru kaldırıldı
+ * çünkü kullanıcı için soyut kalıyor ve bütçe hedefe dönüştükten sonra
+ * gereksizleşti — "5.000 TL" demek zaten fiyat beklentisini bildiriyor
+ * (bkz. fetch.ts, bütçe tabanı ve score.ts, yakınlık skorlaması).
+ *
+ * Anahtar KALDI çünkü hâlâ dolduruluyor — ama artık soruyla değil, kullanıcının
+ * davranışıyla: "daha ucuzları göster" bunu `budget` yapıyor, "bütçemi
+ * artırayım" geri `balanced`'a çekiyor (bkz. `applyRefinement`). Söylenmemişse
+ * `toPriorityMode` varsayılan olarak `balanced` veriyor.
+ */
+const PRIORITY_KEY = "priority";
 
 /**
  * Bütçe sorusu. Serbest metinle de cevaplanabildiği için seçenekler yalnızca
@@ -84,8 +212,6 @@ export function pendingQuestion(state: ConversationState): PlanQuestion | null {
   for (const question of state.plan.questions) {
     if (!state.preferences[question.id]) return question;
   }
-
-  if (!state.preferences[PRIORITY_QUESTION.id]) return PRIORITY_QUESTION;
 
   const budgetKnown =
     state.budgetMin !== null ||
@@ -159,7 +285,7 @@ export function applyUnderstanding(
   const carriedPreferences = categoryChanged
     ? Object.fromEntries(
         Object.entries(preferences).filter(([key]) =>
-          [PRIORITY_QUESTION.id, BUDGET_QUESTION.id].includes(key),
+          [PRIORITY_KEY, BUDGET_QUESTION.id].includes(key),
         ),
       )
     : preferences;
@@ -171,6 +297,27 @@ export function applyUnderstanding(
     budgetMin: understanding.budgetMin ?? state.budgetMin,
     budgetMax: understanding.budgetMax ?? state.budgetMax,
     preferences: carriedPreferences,
+    /**
+     * Kategori değiştiyse gösterim geçmişi ve marka dışlamaları da sıfırlanır:
+     * mouse ararken dışlanan marka kulaklık aramasını kısıtlamamalı, mouse
+     * listesi de kulaklık sayfasında "zaten gösterildi" sayılmamalı.
+     */
+    shownIds: categoryChanged ? [] : state.shownIds,
+    excludedBrands: categoryChanged ? [] : state.excludedBrands,
+    searchDepth: categoryChanged ? 0 : state.searchDepth,
+    /**
+     * İstenen ürün sayısı kategori değişince sıfırlanır: "mouse için 6 tane
+     * göster" diyen kullanıcı, kulaklığa geçtiğinde de altı ürün istediğini
+     * söylemiş olmaz. Aynı kategoride kaldığı sürece ise korunur.
+     */
+    requestedCount: categoryChanged
+      ? (understanding.requestedCount ?? null)
+      : (understanding.requestedCount ?? state.requestedCount ?? null),
+    /**
+     * Kategori değişince liste de geçersizdir: kullanıcı artık kulaklık
+     * bakıyorsa, mouse listesi hakkında soru sormuyor demektir.
+     */
+    lastRecommendations: categoryChanged ? [] : (state.lastRecommendations ?? []),
   };
 }
 
@@ -206,6 +353,27 @@ export function offTopicMessage(): { content: string; quickReplies: string[] } {
   };
 }
 
+/**
+ * Günlük ücretsiz arama hakkı bittiğinde gösterilen mesaj.
+ *
+ * Hata değil, normal bir asistan mesajı olarak döner: sohbet penceresi
+ * kapanmasın, kullanıcı ne yapabileceğini görsün.
+ */
+export function quotaExhaustedMessage(limit: number): {
+  content: string;
+  quickReplies: string[];
+} {
+  return {
+    content:
+      `Bugünlük ücretsiz arama hakkın doldu (günde ${limit} ürün araması).\n\n` +
+      `Kendi Anthropic API anahtarını girersen sınırsız arama yapabilirsin — ` +
+      `sağ üstteki "API anahtarı" düğmesinden ekleyebilirsin. Anahtarın ` +
+      `sunucuya kaydedilmez.\n\n` +
+      `Ya da yarın tekrar uğra.`,
+    quickReplies: [],
+  };
+}
+
 /** Yasa dışı/zararlı ürün taleplerine verilen yanıt. */
 export function disallowedMessage(): { content: string; quickReplies: string[] } {
   return {
@@ -232,9 +400,60 @@ export function questionMessage(
 
   const prefix = isFirstQuestion && plan ? `Harika, ${plan.label} bakıyoruz. ` : "";
 
+  /**
+   * Açıklama varsa ayrı satırda, sorunun ALTINDA verilir.
+   *
+   * Aynı satıra eklemek soruyu boğuyor; kullanıcı önce ne sorulduğunu görmeli,
+   * terimi merak ederse hemen altında bulmalı. Boş satır ayrımı ChatContainer'ın
+   * paragraf çizimiyle uyumlu.
+   */
+  const content = question.hint
+    ? `${prefix}${question.prompt}\n\n${question.hint}`
+    : `${prefix}${question.prompt}`;
+
   return {
-    content: `${prefix}${question.prompt}`,
+    content,
     quickReplies: question.options.map((option) => option.label),
+  };
+}
+
+/**
+ * Kullanıcının sorusuna verilen yanıt + kaldığı yerden devam.
+ *
+ * İki parçalı olması şart: yalnızca yanıt verirsek kullanıcı akışın neresinde
+ * olduğunu kaybeder, yalnızca soruyu tekrar sorarsak sorduğu şeyi duymamış
+ * gibi görünürüz. Ekrandaki hata tam olarak ikincisiydi.
+ *
+ * @param answer Üretilen açıklama; üretilemediyse null.
+ */
+export function answeredQuestionMessage(
+  answer: string | null,
+  state: ConversationState,
+  pending: PlanQuestion | null,
+): { content: string; quickReplies: string[] } {
+  const lines: string[] = [
+    answer ??
+      "Bunu tam olarak açıklayamadım, ama seçmene yardımcı olabilirim.",
+  ];
+
+  if (pending) {
+    // Boş satır: yanıt ile yeniden sorulan soru görsel olarak ayrılsın.
+    lines.push("", pending.prompt);
+
+    return {
+      content: lines.join("\n"),
+      quickReplies: pending.options.map((option) => option.label),
+    };
+  }
+
+  /**
+   * Bekleyen soru yok. Tavsiye zaten verildiyse kullanıcı listeyle devam
+   * edebilsin; henüz ürün seçilmediyse kategori örnekleri gösterilir.
+   */
+  return {
+    content: lines.join("\n"),
+    quickReplies:
+      state.shownIds.length > 0 ? REFINEMENT_REPLIES : CATEGORY_EXAMPLES,
   };
 }
 
@@ -250,13 +469,104 @@ function describeBudget(state: ConversationState): string | null {
   return null;
 }
 
+/** Tavsiye sonrası sunulan yollar — sohbet burada bitmesin. */
+const REFINEMENT_REPLIES = [
+  "Başkalarını göster",
+  "Daha ucuzları göster",
+  "Bütçemi artırayım",
+  "Başka ürün arayayım",
+];
+
 /** Tavsiye mesajını kurar. */
 export function recommendationMessage(
   state: ConversationState,
   recommendations: RecommendedProduct[],
   relaxed: "none" | "preferences" | "budget",
+  refinement: Refinement = "none",
+  /** Bu turda gerçekten bakılan pazaryerleri — kapsamı dürüstçe bildirmek için. */
+  checkedMarketplaces: Marketplace[] = [],
+  /**
+   * Sıralamayı kim yaptı: asistanın seçim katmanı mı, hesaplanmış skor mu?
+   *
+   * Kapanış cümlesi bunu doğru söylemek zorunda. Seçim katmanı devredeyken
+   * "skora göre sıralandı" demek, kullanıcıya yapılmamış bir işi anlatmak olur.
+   */
+  selectionSource: "llm" | "score" = "score",
+  /**
+   * Havuz boşsa sebebi ARIZA mıydı?
+   *
+   * Bu ayrımı yapmak zorundayız. "Baktım, uyan yok" ile "bakamadım" kullanıcı
+   * için tamamen farklı iki durum: ilkinde kriterlerini gevşetmesi gerekir,
+   * ikincisinde yapması gereken tek şey tekrar denemek.
+   *
+   * Ayrım yokken şu yaşandı (2026-07-28): Firecrawl isteği 13 sn'de takıldı,
+   * havuz boş kaldı ve asistan "1.000 TL'ye uyan ürün bulamadım, bütçeni
+   * esnetir misin?" dedi. Kullanıcı bütçesini artırmayı teklif etti, bir
+   * sonraki denemede istek başarılı oldu ve AYNI 1.000 TL bütçeyle dört ürün
+   * listelendi — hepsi 1.000 TL'nin altında. Asistan hem yanlış bir sebep
+   * göstermiş hem de kullanıcıya olmayan bir sorunu çözdürmüştü.
+   */
+  sourcesFailed = false,
 ): { content: string; quickReplies: string[] } {
   const label = state.plan?.label ?? "ürün";
+
+  /**
+   * Gösterilecek YENİ ürün kalmadı.
+   *
+   * Bu "sonuç bulunamadı"dan farklı bir durum: ürün var, hepsini zaten
+   * gösterdik. Aynı mesajı vermek hem yanlış hem de çıkışsız olurdu —
+   * kullanıcı neyi değiştireceğini bilemez.
+   */
+  /**
+   * "Daha ucuzları göster" ama daha ucuzu yok.
+   *
+   * Bu kontrol aşağıdaki "gösterecek başka ürün kalmadı" dalından ÖNCE gelmek
+   * zorunda: `cheaper` de `skipsShownProducts` kapsamında olduğu için oraya
+   * düşüyor ve kullanıcı "başka ürün kalmadı" cevabını alıyordu — oysa ürün
+   * var, sadece daha ucuzu yok. İkisi farklı durumlar, farklı çıkış yolları
+   * gerektiriyor.
+   */
+  if (recommendations.length === 0 && refinement === "cheaper") {
+    const floor = cheaperThreshold(state);
+
+    return {
+      content:
+        `Bundan daha ucuz ${label} bulamadım` +
+        (floor !== null ? ` — gördüğün en uygun fiyat ${formatPrice(floor)}` : "") +
+        `. İstersen farklı bir özellik arayabilir ya da başka bir ürüne bakabiliriz.`,
+      quickReplies: ["Tümünü tekrar göster", "Başka ürün arayayım"],
+    };
+  }
+
+  if (recommendations.length === 0 && skipsShownProducts(refinement)) {
+    return {
+      content:
+        `Bu kategoride sana gösterebileceğim başka ${label} kalmadı. ` +
+        `Bütçeyi değiştirirsek ya da farklı bir özellik ararsak yeni ` +
+        `seçenekler çıkarabilirim.`,
+      quickReplies: [
+        "Tümünü tekrar göster",
+        "Bütçemi artırayım",
+        "Başka ürün arayayım",
+      ],
+    };
+  }
+
+  /**
+   * Arıza — kullanıcının kriterlerini SUÇLAMA.
+   *
+   * Bütçeyi ya da tercihleri değiştirmesini istemek burada zararlı: sorun
+   * onlarda değil, kullanıcı boşuna uğraşır ve değiştirdiği ayar sonraki
+   * turda yanlış sonuç verir.
+   */
+  if (recommendations.length === 0 && sourcesFailed) {
+    return {
+      content:
+        `Fiyat kaynağına şu an ulaşamadım — bu geçici bir bağlantı sorunu, ` +
+        `senin bütçen ya da tercihlerinle ilgisi yok. Tekrar deneyeyim mi?`,
+      quickReplies: ["Yeniden dene", "Başka ürün arayayım"],
+    };
+  }
 
   if (recommendations.length === 0) {
     return {
@@ -268,27 +578,78 @@ export function recommendationMessage(
   }
 
   const budget = describeBudget(state);
+  const count = recommendations.length;
   const lines: string[] = [];
 
-  switch (relaxed) {
-    case "preferences":
-      lines.push(
-        `Tercihlerinin tamamına uyan ${label} çıkmadı, bu yüzden bütçene sadık ` +
-          `kalıp en yakın seçenekleri getirdim.`,
-      );
+  /**
+   * Baş cümle önce iyileştirme isteğine cevap verir: kullanıcı "başkalarını
+   * göster" dediyse "senin için en iyi 5 X bunlar" demek, isteğini duymamış
+   * gibi görünür. Filtre gevşetme notu varsa altına eklenir.
+   */
+  switch (refinement) {
+    case "show_other":
+      lines.push(`Peki, işte ${count} farklı ${label}:`);
       break;
-    case "budget":
+    case "cheaper":
+      lines.push(`Daha uygun fiyatlı ${count} ${label} getirdim:`);
+      break;
+    case "raise_budget":
+      lines.push(`Bütçe sınırını kaldırdım. İşte ${count} ${label}:`);
+      break;
+    case "exclude_brand":
       lines.push(
-        `Bütçene uyan ${label} bulamadım, o yüzden bütçe filtresini kaldırdım. ` +
-          `İşte kategorideki en iyi seçenekler:`,
+        `Tamam, ${state.excludedBrands.join(" ve ")} listede yok. ` +
+          `İşte ${count} ${label}:`,
       );
       break;
     default:
-      lines.push(
-        budget
-          ? `${budget} bütçeyle senin için en iyi ${recommendations.length} ${label} bunlar:`
-          : `Senin için en iyi ${recommendations.length} ${label} bunlar:`,
-      );
+      switch (relaxed) {
+        case "preferences":
+          lines.push(
+            `Tercihlerinin tamamına uyan ${label} çıkmadı, bu yüzden bütçene sadık ` +
+              `kalıp en yakın seçenekleri getirdim.`,
+          );
+          break;
+        case "budget":
+          lines.push(
+            `Bütçene uyan ${label} bulamadım, o yüzden bütçe filtresini kaldırdım. ` +
+              `İşte kategorideki en iyi seçenekler:`,
+          );
+          break;
+        default:
+          lines.push(
+            budget
+              ? `${budget} bütçeyle senin için en iyi ${count} ${label} bunlar:`
+              : `Senin için en iyi ${count} ${label} bunlar:`,
+          );
+      }
+  }
+
+  /**
+   * Kullanıcı belirli bir sayı istedi ama o kadarını gösteremiyoruz.
+   *
+   * Sessizce eksik göstermek, isteğini duymamış gibi davranmaktır: kullanıcı
+   * üç ürün bekleyip ikisini görünce hatanın kendisinde mi bizde mi olduğunu
+   * bilemez. Sebebi söylemek aynı zamanda çıkış yolunu da gösteriyor.
+   */
+  const requested = state.requestedCount ?? null;
+  if (requested !== null && count < requested) {
+    lines.push(
+      "",
+      `${requested} ürün istemiştin ama bu kriterlere uyan ${count} tane ` +
+        `kaldı. Bütçeyi genişletir ya da tercihleri gevşetirsek daha fazlasını ` +
+        `bulabilirim.`,
+    );
+  }
+
+  // İyileştirme baş cümleyi devraldıysa gevşetme bilgisi kaybolmasın.
+  if (refinement !== "none" && relaxed !== "none") {
+    lines.push(
+      "",
+      relaxed === "budget"
+        ? "Bunun için bütçe filtresini kaldırmam gerekti."
+        : "Tercihlerinin tamamına uyan çıkmadı, en yakınlarını aldım.",
+    );
   }
 
   /**
@@ -308,20 +669,67 @@ export function recommendationMessage(
     );
   }
 
+  /**
+   * Hangi mağazalara BAKILDIĞI söylenir.
+   *
+   * Bu cümle olmadan liste, bakmadığımız mağazalarda daha ucuzu olmadığını
+   * ima ediyordu. Üç mağazaya bakıp "en ucuz bu" demek, Türkiye'deki diğer
+   * onlarca mağaza hakkında sahip olmadığımız bir bilgiyi iddia etmek olur.
+   * Kapsamı söylemek, iddiayı doğru hâle getiriyor.
+   */
+  if (checkedMarketplaces.length > 0) {
+    const names = checkedMarketplaces.map(marketplaceLabel);
+    const list =
+      names.length === 1
+        ? names[0]
+        : `${names.slice(0, -1).join(", ")} ve ${names.at(-1)}`;
+
+    lines.push("", `${list} üzerinde baktım.`);
+  }
+
+  /**
+   * Kapanış cümlesi iki eksende değişir ve ikisi de DOĞRULUK meselesi:
+   *
+   *   - Puan verisi: Akakçe puan/yorum yayımlamıyor. O kümede "yorum puanı
+   *     değerlendirildi" demek hesaplanmamış bir şeyi iddia etmekti.
+   *   - Sıralamayı yapan: seçim katmanı devredeyse sıra modelin, skorun değil.
+   */
+  const hasRatings = recommendations.some((product) => product.rating !== null);
+
+  const basis = hasRatings
+    ? "fiyat, yorum puanı ve yorum sayısı"
+    : "fiyat ve ürünün kaç mağazada satıldığı";
+
   lines.push(
     "",
-    "Sıralama fiyat, yorum puanı ve yorum sayısını birlikte değerlendiren " +
-      "fiyat/performans skoruna göre yapıldı.",
+    selectionSource === "llm"
+      ? `Aday ürünleri senin cevaplarına göre eleyip ${basis} dengesine ` +
+          "göre sıraladım."
+      : `Sıralama ${basis} birlikte değerlendiren fiyat/performans skoruna ` +
+          "göre yapıldı.",
   );
 
-  return {
-    content: lines.join("\n"),
-    quickReplies: ["Daha ucuzları göster", "Bütçemi artırayım", "Başka ürün arayayım"],
-  };
+  return { content: lines.join("\n"), quickReplies: REFINEMENT_REPLIES };
+}
+
+/**
+ * "Listeyi yeniden göster" isteği.
+ *
+ * `isResetRequest` ile ÇAKIŞIR: "en baştan göster" hem "baştan" kelimesini
+ * taşır hem de sohbeti sıfırlamak istemez — kullanıcı aynı kategoride kalıp
+ * listenin başına dönmek ister. Sıfırlama kontrolü bu yüzden önce buraya bakar.
+ */
+export function isShowAgainRequest(message: string): boolean {
+  return /tümünü tekrar|tumunu tekrar|tekrar göster|tekrar goster|hepsini göster|hepsini goster|en baştan göster|en bastan goster|baştan listele|bastan listele|yeniden dene|tekrar dene|bir daha dene/.test(
+    message.toLocaleLowerCase("tr-TR"),
+  );
 }
 
 /** Kullanıcının sohbeti sıfırlamak istediğini anlar. */
 export function isResetRequest(message: string): boolean {
+  // Listeyi tekrar istemek sohbeti sıfırlamak değildir.
+  if (isShowAgainRequest(message)) return false;
+
   const text = message.toLocaleLowerCase("tr-TR");
   return (
     text.includes("baştan") ||
@@ -342,34 +750,69 @@ export function resetState(state: ConversationState): ConversationState {
     budgetMin: null,
     budgetMax: null,
     preferences: {},
+    shownIds: [],
+    excludedBrands: [],
+    searchDepth: 0,
+    requestedCount: null,
+    lastRecommendations: [],
   };
 }
 
 /**
- * Tavsiye verildikten sonraki iyileştirme isteklerini uygular
- * ("daha ucuzları göster", "bütçemi artırayım").
+ * Tavsiye verildikten sonraki iyileştirme isteğini duruma uygular.
  *
- * @returns Durum değiştiyse yeni durum, aksi halde null.
+ * `show_other` burada durumu DEĞİŞTİRMEZ: gösterilenleri atlama kararı
+ * `skipsShownProducts` ile çağıran tarafta verilir, çünkü atlanacak küme
+ * zaten `state.shownIds` içinde duruyor.
  */
 export function applyRefinement(
   state: ConversationState,
-  message: string,
-): ConversationState | null {
-  const text = message.toLocaleLowerCase("tr-TR");
+  refinement: Refinement,
+  excludeBrand: string | null,
+): ConversationState {
+  switch (refinement) {
+    case "cheaper":
+      return {
+        ...state,
+        preferences: { ...state.preferences, [PRIORITY_KEY]: "budget" },
+      };
 
-  if (/daha ucuz|daha uygun|ucuzlar/.test(text)) {
-    return {
-      ...state,
-      preferences: { ...state.preferences, priority: "budget" },
-    };
+    case "raise_budget": {
+      const preferences = { ...state.preferences };
+      delete preferences[BUDGET_QUESTION.id];
+
+      /**
+       * Bütçe önceliği de KALDIRILIR.
+       *
+       * Kullanıcı önce "daha ucuzları göster" deyip sonra "bütçemi artırayım"
+       * diyebiliyor. Birinci istek önceliği `budget` yapıyor; ikinci istek onu
+       * temizlemezse skorlama fiyat ağırlıklı kalıyor ve bütçesini 5.000 TL'ye
+       * çıkaran kullanıcıya yine listenin en ucuz ürünleri gösteriliyordu
+       * (gözlemlendi 2026-07-28).
+       *
+       * İki sinyal çelişiyor; SONRAKİ olan kazanır. "Daha fazla harcayabilirim"
+       * diyen birine fiyat-önce sıralama yapmak onu duymamaktır.
+       */
+      if (preferences[PRIORITY_KEY] === "budget") {
+        preferences[PRIORITY_KEY] = "balanced";
+      }
+
+      return { ...state, budgetMin: null, budgetMax: null, preferences };
+    }
+
+    case "exclude_brand": {
+      const brand = excludeBrand?.toLocaleLowerCase("tr-TR").trim();
+      if (!brand || state.excludedBrands.includes(brand)) return state;
+
+      return { ...state, excludedBrands: [...state.excludedBrands, brand] };
+    }
+
+    // Havuz tükendiğinde çıkış yolu: geçmiş temizlenir, liste baştan kurulur.
+    case "show_again":
+      return { ...state, shownIds: [] };
+
+    case "show_other":
+    case "none":
+      return state;
   }
-
-  if (/bütçemi artır|butcemi artir|bütçeyi artır|butceyi artir/.test(text)) {
-    const preferences = { ...state.preferences };
-    delete preferences[BUDGET_QUESTION.id];
-
-    return { ...state, budgetMin: null, budgetMax: null, preferences };
-  }
-
-  return null;
 }

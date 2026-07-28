@@ -3,9 +3,9 @@
 import { useState } from "react";
 
 import Image from "next/image";
-import { ExternalLink, ImageOff, Star } from "lucide-react";
+import { ExternalLink, ImageOff, Star, Store } from "lucide-react";
 
-import { MARKETPLACE_META } from "@/lib/marketplaces";
+import { MARKETPLACE_META, marketplaceLabel } from "@/lib/marketplaces";
 import { cn, formatCompactNumber, formatPrice } from "@/lib/utils";
 import type { RecommendedProduct } from "@/types/chat";
 
@@ -98,7 +98,14 @@ export function ProductCard({ product, className }: ProductCardProps) {
           </h3>
         </div>
 
-        {/* Puan ve yorum sayısı */}
+        {/*
+          Güven satırı — kaynağa göre değişir.
+
+          Fiyat karşılaştırma kaynakları (Akakçe) puan yayımlamıyor. Orada
+          herkese "Henüz puanlanmamış" yazmak teknik olarak doğru ama boş bir
+          cümle: kullanıcı bunu her üründe görüyor ve hiçbir şey öğrenmiyor.
+          Satıcı sayısı ise o kümedeki tek gerçek ayırt edici sinyal.
+        */}
         {product.rating !== null ? (
           <div className="flex items-center gap-1.5 text-xs text-muted">
             <Star
@@ -109,6 +116,20 @@ export function ProductCard({ product, className }: ProductCardProps) {
               {product.rating.toFixed(1)}
             </span>
             <span>({formatCompactNumber(product.reviewCount)} yorum)</span>
+          </div>
+        ) : product.sellerCount ? (
+          <div className="flex items-center gap-1.5 text-xs text-muted">
+            <Store className="size-3.5" aria-hidden />
+            {product.sellerCount > 1 ? (
+              <>
+                <span className="font-medium text-foreground">
+                  {product.sellerCount}
+                </span>
+                <span>mağazada satılıyor</span>
+              </>
+            ) : (
+              <span>Tek mağazada satılıyor</span>
+            )}
           </div>
         ) : (
           <span className="text-xs text-muted">Henüz puanlanmamış</span>
@@ -154,6 +175,38 @@ export function ProductCard({ product, className }: ProductCardProps) {
 
         {product.reason ? (
           <p className="text-xs leading-relaxed text-muted">{product.reason}</p>
+        ) : null}
+
+        {/*
+          --- Fiyat karşılaştırması ---
+          Uygulamanın asıl vaadi burada görünür hâle geliyor: aynı ürün başka
+          mağazada da bulunduysa oradaki fiyat ve aradaki fark gösterilir.
+          Yalnızca kazanan fiyatı göstermek, karşılaştırmayı yapıp sonucu
+          saklamak olurdu.
+        */}
+        {product.otherOffers?.length ? (
+          <div className="flex flex-col gap-1 rounded-lg bg-bg/60 px-2.5 py-2">
+            <span className="text-[11px] font-medium text-muted">
+              Aynı ürün başka mağazada
+            </span>
+            {product.otherOffers.map((offer) => (
+              <a
+                key={`${offer.marketplace}:${offer.productUrl}`}
+                href={offer.productUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-between gap-2 text-xs text-muted transition-colors hover:text-brand"
+              >
+                <span>{marketplaceLabel(offer.marketplace)}</span>
+                <span className="tabular-nums">
+                  <span className="line-through">{formatPrice(offer.price)}</span>
+                  <span className="ml-1.5 font-medium text-emerald-600 dark:text-emerald-400">
+                    +{formatPrice(offer.price - product.price)}
+                  </span>
+                </span>
+              </a>
+            ))}
+          </div>
         ) : null}
 
         {/* --- Fiyat + CTA (kartın en altına yaslanır) --- */}

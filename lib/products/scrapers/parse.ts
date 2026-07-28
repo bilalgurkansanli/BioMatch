@@ -100,6 +100,29 @@ const BRAND_ALIASES: Record<string, string> = {
   ideapad: "Lenovo",
 };
 
+/**
+ * Marka `KNOWN_BRANDS` listesinden mi geldi, yoksa başlığın ilk kelimesinden
+ * mi TAHMİN edildi?
+ *
+ * Tekilleştirme bu ayrımı kullanır: tahmin edilen marka güvenilmezdir.
+ * Satıcı adıyla başlayan başlıklarda ilk kelime markayı değil satıcıyı verir
+ * ve aynı ürün ayrı ürünlere bölünür:
+ *
+ *   "The One Junior Buğu Önleyici Yüzme Gözlüğü"        -> marka "The"
+ *   "Misda Store The One Junior Buğu Önleyici Yüzme..."  -> marka "Misda"
+ *   "CetKing The One Junior Buğu Önleyici Yüzme..."      -> marka "CetKing"
+ *
+ * Üçü de aynı gözlük; üç ayrı ürün olarak listeleniyordu.
+ */
+export function isKnownBrand(brand: string | null): boolean {
+  if (!brand) return false;
+
+  const needle = brand.toLocaleLowerCase("tr-TR");
+  return KNOWN_BRANDS.some(
+    (known) => known.toLocaleLowerCase("tr-TR") === needle,
+  );
+}
+
 /** Başlıktan markayı çıkarır ve alt markaları ana markaya indirger. */
 export function extractBrand(title: string): string | null {
   const normalized = title.toLocaleLowerCase("tr-TR");
@@ -218,6 +241,37 @@ const ACCESSORY_TRAPS =
   /mouse\s?pad|mousepad|altlık|kılıf|çanta|stand|adaptör|şarj aleti|yedek parça|filtre seti|yedek fırça|askı|tutucu|koruyucu film/i;
 
 /**
+ * Türkçe ünsüz yumuşamasına dayanıklı kök.
+ *
+ * ANAHTAR KELİMELER SÖZLÜK BİÇİMİNDE gelir ("gözlük"), ürün başlıkları ise
+ * kelimeyi EKLİ kullanır ("Gözlüğü"). Türkçede ek alan bir kelimenin son sert
+ * sessizi yumuşar:
+ *
+ *   gözlük -> gözlüğü      kitap -> kitabı
+ *   çocuk  -> çocuğu       kanat -> kanadı
+ *
+ * Bu yüzden düz `includes` ıskalıyordu: `"gözlüğü".includes("gözlük")` false.
+ * Ölçülen etkisi ağırdı — "deniz gözlüğü" aramasında Akakçe'den gelen 32
+ * üründen 31'i eleniyor, geriye yalnızca başlığında düz "Deniz" kelimesi geçen
+ * tek ürün kalıyordu (2026-07-28).
+ *
+ * Çözüm son sessizi ATMAK: "gözlü" hem "gözlük" hem "gözlüğü" hem "gözlükleri"
+ * içinde geçer. Bu, kelimeyi kısalttığı için biraz daha gevşek eşleşir — ama
+ * bu süzgeç zaten KABA bir alaka filtresi; ince eleme seçim katmanında
+ * yapılıyor (bkz. lib/chat/select.ts). Fazladan aday, kayıp adaydan iyidir.
+ *
+ * Üç harften kısa kelimelere dokunulmaz: "top"tan "to" üretmek her başlıkla
+ * eşleşirdi.
+ */
+const MUTATING_FINALS = "kptç";
+const MIN_STEM_LENGTH = 4;
+
+function softStem(word: string): string {
+  if (word.length < MIN_STEM_LENGTH) return word;
+  return MUTATING_FINALS.includes(word.slice(-1)) ? word.slice(0, -1) : word;
+}
+
+/**
  * Arama sonuçları alakasız ürünler içerebilir ("mouse" araması mouse pad
  * getirir). Başlıkta plan anahtar kelimelerinden HİÇBİRİ geçmeyen ürünler elenir.
  *
@@ -227,6 +281,10 @@ const ACCESSORY_TRAPS =
  * "En az biri" şartı bilinçli: "deniz gözlüğü" araması "Yüzücü Gözlüğü" da
  * getirebilir; ikisini de kabul etmek istiyoruz. Katı davranmak (hepsi geçsin)
  * gerçek sonuçların çoğunu elerdi.
+ *
+ * Çok kelimeli anahtarda ("deniz gözlüğü") kelimelerin HEPSİ aranır: tek
+ * kelimesi tutan bir başlığı kabul etmek, o anahtarı tek kelimelik bir anahtar
+ * gibi davranmaya indirgerdi.
  */
 export function matchesCategory(keywords: string[], title: string): boolean {
   const normalized = title.toLocaleLowerCase("tr-TR");
@@ -236,5 +294,14 @@ export function matchesCategory(keywords: string[], title: string): boolean {
   // Anahtar kelime yoksa eleme yapma — yanlış eleme, fazladan sonuçtan kötüdür.
   if (keywords.length === 0) return true;
 
-  return keywords.some((keyword) => normalized.includes(keyword));
+  return keywords.some((keyword) => {
+    const words = keyword
+      .toLocaleLowerCase("tr-TR")
+      .split(/\s+/)
+      .filter(Boolean);
+
+    if (words.length === 0) return false;
+
+    return words.every((word) => normalized.includes(softStem(word)));
+  });
 }

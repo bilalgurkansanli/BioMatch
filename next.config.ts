@@ -1,6 +1,65 @@
 import type { NextConfig } from "next";
 
+/**
+ * `/embed` sayfasını iframe içine alabilecek origin listesi.
+ *
+ * Varsayılan KAPALI: yalnızca kendi origin'imiz çerçeveleyebilir. Harici
+ * gömme, `EMBED_ALLOWED_ORIGINS` açıkça tanımlanana kadar çalışmaz — bir
+ * gömme özelliğinin sessizce "herkese açık" gelmesi, kimsenin fark etmediği
+ * bir tıklama hırsızlığı yüzeyi bırakırdı.
+ */
+function frameAncestors(): string {
+  const configured = (process.env.EMBED_ALLOWED_ORIGINS ?? "")
+    .split(",")
+    .map((origin) => origin.trim())
+    // Yıldız tüm listeyi anlamsızlaştırır; bilerek kabul edilmiyor.
+    .filter((origin) => origin.length > 0 && origin !== "*");
+
+  return ["'self'", ...configured].join(" ");
+}
+
 const nextConfig: NextConfig = {
+  /**
+   * Çerçeveleme politikası.
+   *
+   * Site genelinde çerçeveleme KAPALI, yalnızca `/embed` açık. Bu ayrım
+   * olmasaydı gömme özelliğini eklemek tüm sayfaları çerçevelenebilir
+   * yapardı.
+   */
+  async headers() {
+    return [
+      {
+        /**
+         * `/embed` dışındaki her yol.
+         *
+         * `embed$` — sondaki çapa şart: `embed` yazıp bırakmak, ileride
+         * eklenecek `/embedded-...` gibi yolları da sessizce korumasız
+         * bırakırdı.
+         */
+        source: "/:path((?!embed$).*)",
+        headers: [
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+        ],
+      },
+      {
+        source: "/embed",
+        headers: [
+          /**
+           * `X-Frame-Options` BİLEREK verilmiyor: o başlık origin listesi
+           * desteklemez (yalnızca DENY / SAMEORIGIN) ve verilirse modern
+           * tarayıcıların bir kısmında `frame-ancestors`'ı ezerek gömmeyi
+           * tamamen engeller.
+           */
+          {
+            key: "Content-Security-Policy",
+            value: `frame-ancestors ${frameAncestors()}`,
+          },
+        ],
+      },
+    ];
+  },
+
   images: {
     /**
      * Ürün görselleri pazaryerlerinin kendi CDN'lerinden gelir. `next/image`
@@ -18,6 +77,17 @@ const nextConfig: NextConfig = {
       // Amazon TR
       { protocol: "https", hostname: "m.media-amazon.com" },
       { protocol: "https", hostname: "images-na.ssl-images-amazon.com" },
+      // MediaMarkt
+      { protocol: "https", hostname: "assets.mmsrg.com" },
+      /**
+       * Akakçe iki host kullanıyor: kendi yüklediği görseller `cdn.akakce.com`,
+       * mağazalardan gelenler ise `iis-akakce.akamaized.net` üzerinden VEKİL
+       * edilir (kaynak adres sorgu dizesine gömülüdür). İkincisi bu yüzden
+       * n11, PttAVM, İdefix gibi hiç tanımadığımız mağazaların görsellerini de
+       * karşılar — tek tek host eklemeye gerek kalmaz.
+       */
+      { protocol: "https", hostname: "cdn.akakce.com" },
+      { protocol: "https", hostname: "iis-akakce.akamaized.net" },
     ],
 
     /**

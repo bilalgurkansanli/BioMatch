@@ -28,7 +28,16 @@ export type ConversationStage =
   | "COMPLETED";
 
 /** Bkz. `Marketplace` — prisma/schema.prisma */
-export type Marketplace = "TRENDYOL" | "HEPSIBURADA" | "AMAZON_TR";
+export type Marketplace =
+  | "TRENDYOL"
+  | "HEPSIBURADA"
+  | "AMAZON_TR"
+  | "MEDIAMARKT"
+  /**
+   * Pazaryeri değil, fiyat karşılaştırma sitesi: bir Akakçe satırı tek ürünü
+   * ve onu satan tüm mağazaların en ucuzunu temsil eder.
+   */
+  | "AKAKCE";
 
 /**
  * Tavsiye motorunun döndürdüğü, arayüzde `ProductCard` olarak çizilen ürün.
@@ -50,16 +59,30 @@ export interface RecommendedProduct {
   /** 0.0 – 5.0 arası ortalama puan. Puanı yoksa null. */
   rating: number | null;
   reviewCount: number;
+  /**
+   * Ürünü satan mağaza sayısı — yalnızca fiyat karşılaştırma kaynaklarında
+   * dolu. Puanı olmayan kaynaklarda kartın gösterebildiği tek güven sinyali.
+   */
+  sellerCount?: number;
 
   /** Aday ürün kümesi içinde normalize edilmiş F/P skoru (0–1). */
   fpScore: number;
-  /** Sıralamadaki yeri: 1, 2 veya 3. */
+  /** Sıralamadaki yeri; 1'den başlar. Kaç ürün gösterileceği için bkz.
+   * `MIN_RECOMMENDATIONS` / `MAX_RECOMMENDATIONS` — lib/recommendation/score.ts */
   rank: number;
 
   /** Asistanın bu ürünü neden seçtiğine dair kısa gerekçe. */
   reason?: string;
   /** Kategoriye özel teknik özellikler; kartta rozet olarak gösterilir. */
   specs?: Record<string, string | number>;
+
+  /**
+   * AYNI ürünün diğer pazaryerlerindeki daha pahalı fiyatları, ucuzdan pahalıya.
+   *
+   * Uygulamanın "en ucuz nerede" vaadinin karşılığı: `price` kazanan fiyat,
+   * bu liste de karşılaştırıldığı fiyatlar. Boşsa ürün tek mağazada bulundu.
+   */
+  otherOffers?: { marketplace: Marketplace; price: number; productUrl: string }[];
 }
 
 /**
@@ -79,18 +102,35 @@ export interface ChatMessage {
    */
   createdAt?: string;
 
-  /** Yalnızca tavsiye mesajlarında dolu olur (en fazla 3 ürün). */
+  /**
+   * Yalnızca tavsiye mesajlarında dolu olur.
+   *
+   * Uzunluk SABİT DEĞİLDİR: kullanıcı açıkça bir sayı istemediyse
+   * `MIN_RECOMMENDATIONS`–`MAX_RECOMMENDATIONS` arasında, elde kaç tane
+   * gerçekten iyi ürün olduğuna göre değişir. Aday havuzu küçükse alt sınırın
+   * da altına inebilir.
+   */
   recommendations?: RecommendedProduct[];
   /** Kullanıcıya tek tıkla cevap verdiren hazır seçenekler. */
   quickReplies?: string[];
 }
 
-/** `POST /api/chat` istek gövdesi. */
+/**
+ * `POST /api/chat` istek gövdesi.
+ *
+ * Kullanıcının kendi API anahtarı burada DEĞİL, `x-anthropic-api-key`
+ * başlığında taşınır — gövde doğrulama hatalarında yankılanabiliyor ve
+ * geliştirici araçlarının "Payload" sekmesinde kalıcı görünüyor
+ * (bkz. lib/chat/api-key.ts).
+ */
 export interface ChatRequestBody {
   /** İlk mesajda null; sunucu yeni oturum açıp kimliğini geri döndürür. */
   sessionId: string | null;
   message: string;
 }
+
+/** Kullanıcının kendi anahtarının reddedilme sebebi. */
+export type ApiKeyFailureReason = "invalid" | "quota";
 
 /** `POST /api/chat` başarılı yanıt gövdesi. */
 export interface ChatResponseBody {
@@ -99,4 +139,18 @@ export interface ChatResponseBody {
   stage: ConversationStage;
   /** Asistanın ürettiği yanıt. */
   message: ChatMessage;
+  /**
+   * Yalnızca kullanıcının anahtarı reddedildiğinde dolu olur.
+   *
+   * Sohbet bu durumda da yanıt döndürür (kural tabanlı yola düşer); bu alan
+   * "asistan köreldi, anahtarına bak" demenin yoludur.
+   */
+  apiKeyFailure?: ApiKeyFailureReason;
+  /**
+   * Günlük ücretsiz arama hakkı bittiyse true.
+   *
+   * Yanıt yine 200'dür ve asistan mesajı taşır (sohbet kesilmez); bu alan
+   * arayüzün API anahtarı seçeneğini öne çıkarması içindir.
+   */
+  quotaExhausted?: boolean;
 }

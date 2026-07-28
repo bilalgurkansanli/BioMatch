@@ -67,16 +67,11 @@ function modifierFor(plan: CategoryPlan, questionId: string, value: string): str
   return label;
 }
 
-/**
- * Plan ve cevaplardan arama ifadesi kurar.
- *
- * @example buildSearchQuery(mousePlan, { usage: "gaming", connection: "wireless" })
- *          -> "kablosuz oyuncu mouse"
- */
-export function buildSearchQuery(
+/** Cevapları arama niteleyicilerine çevirir. */
+function modifiersFor(
   plan: CategoryPlan,
   answers: Record<string, string>,
-): string {
+): string[] {
   const modifiers: string[] = [];
 
   for (const [questionId, value] of Object.entries(answers)) {
@@ -85,11 +80,113 @@ export function buildSearchQuery(
     if (term && !modifiers.includes(term)) modifiers.push(term);
   }
 
-  // Türkçe'de niteleyiciler isimden önce gelir: "kablosuz oyuncu mouse".
-  return [...modifiers, plan.searchTerm].join(" ").trim();
+  return modifiers;
 }
 
-/** Önbellek anahtarı — aynı sorgu tekrar geldiğinde scraping yapılmaz. */
-export function cacheKey(categoryKey: string, searchQuery: string): string {
-  return `${categoryKey}::${searchQuery.toLocaleLowerCase("tr-TR")}`;
+/**
+ * Plan ve cevaplardan arama ifadesi kurar.
+ *
+ * @param plain Tercihleri sorguya EKLEME, yalnızca kategori terimini kullan.
+ *              Fiyat karşılaştırma kaynakları için gerekli — bkz.
+ *              `MarketplaceScraper.queryStyle` (scrapers/types.ts).
+ *
+ * @example buildSearchQuery(mousePlan, { usage: "gaming", connection: "wireless" })
+ *          -> "kablosuz oyuncu mouse"
+ * @example buildSearchQuery(mousePlan, { ... }, true)
+ *          -> "mouse"
+ */
+export function buildSearchQuery(
+  plan: CategoryPlan,
+  answers: Record<string, string>,
+  plain = false,
+): string {
+  if (plain) return plan.searchTerm.trim();
+
+  // Türkçe'de niteleyiciler isimden önce gelir: "kablosuz oyuncu mouse".
+  return [...modifiersFor(plan, answers), plan.searchTerm].join(" ").trim();
+}
+
+/**
+ * Parantez içi açıklamayı atar: "Kulak üstü (daha konforlu)" -> "kulak üstü"
+ */
+function optionPhrase(label: string): string {
+  return label
+    .replaceAll(/\(.*?\)/g, " ")
+    .toLocaleLowerCase("tr-TR")
+    .replaceAll(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Ürün başlığı, kullanıcının seçmediği bir seçeneği AÇIKÇA söylüyor mu?
+ *
+ * NEDEN GEREKLİ: tercih filtresi (`matchesPreferences` — fetch.ts) etiketlere
+ * dayanıyor, etiketler de `TAG_RULES` sözlüğünden geliyor. O sözlükte yalnızca
+ * elle yazılmış dört kategori var. Kullanıcı "kablosuz kulaklık" yazdığında
+ * kategori LLM üretimi oluyor, `inferTags` boş dönüyor ve filtre HİÇBİR ŞEYİ
+ * elemiyor. Sonuç: kullanıcıya "kulak üstü mü, kulak içi mi?" diye soruluyor,
+ * "kulak üstü" cevabı alınıyor ve listede kulak içi ürünler gösteriliyor
+ * (gözlemlendi 2026-07-28). Kullanıcıya filtre yaptırıp filtreyi yok saymak,
+ * hiç sormamaktan kötü.
+ *
+ * Bu kontrol sözlüğe İHTİYAÇ DUYMAZ: planın kendi seçenek etiketlerini
+ * kullanır, dolayısıyla LLM'in ürettiği her kategoride çalışır.
+ *
+ * Kasıtlı olarak ihtiyatlı:
+ *   - Başlık seçilen seçeneği de söylüyorsa çelişki sayılmaz (belirsiz).
+ *   - Yalnızca ÇOK KELİMELİ etiketler aranır; "Oyun" gibi tek kelimeler
+ *     alakasız başlıklarda tesadüfen geçer.
+ *   - Başlık hiçbir seçenekten söz etmiyorsa ürün ELENMEZ — "bilinmiyor" ile
+ *     "uyuşmuyor" ayrımı, `matchesPreferences` ile aynı ilke.
+ */
+export function contradictsAnswers(
+  title: string,
+  plan: CategoryPlan,
+  answers: Record<string, string>,
+): boolean {
+  const normalized = title.toLocaleLowerCase("tr-TR");
+
+  for (const question of plan.questions) {
+    const chosen = answers[question.id];
+    if (!chosen || NEUTRAL_VALUES.has(chosen)) continue;
+
+    const chosenOption = question.options.find(
+      (option) => option.value === chosen,
+    );
+    if (!chosenOption) continue;
+
+    const chosenPhrase = optionPhrase(chosenOption.label);
+    if (!chosenPhrase || NEUTRAL_LABEL.test(chosenPhrase)) continue;
+
+    // Başlık zaten seçileni söylüyorsa karar veremeyiz; elemeyiz.
+    if (normalized.includes(chosenPhrase)) continue;
+
+    for (const other of question.options) {
+      if (other.value === chosen) continue;
+
+      const phrase = optionPhrase(other.label);
+      if (!phrase || NEUTRAL_LABEL.test(phrase)) continue;
+      if (!phrase.includes(" ")) continue;
+
+      if (normalized.includes(phrase)) return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Önbellek anahtarı — aynı sorgunun aynı sayfası tekrar geldiğinde scraping
+ * yapılmaz.
+ *
+ * Sayfa anahtara DAHİL: sayfa 2 ile sayfa 1 farklı ürün kümeleridir, aynı
+ * anahtarı paylaşsalardı derinleştirme ilk sayfayı okuyup dururdu.
+ */
+export function cacheKey(
+  categoryKey: string,
+  searchQuery: string,
+  page: number,
+): string {
+  const base = `${categoryKey}::${searchQuery.toLocaleLowerCase("tr-TR")}`;
+  return page > 1 ? `${base}::s${page}` : base;
 }

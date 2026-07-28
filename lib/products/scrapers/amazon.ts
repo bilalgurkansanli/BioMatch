@@ -18,8 +18,9 @@ import type { MarketplaceScraper, ScrapedProduct } from "./types";
 
 const BASE = "https://www.amazon.com.tr";
 
-function searchUrl(query: string): string {
-  return `${BASE}/s?k=${encodeURIComponent(query)}`;
+function searchUrl(query: string, page: number): string {
+  const url = `${BASE}/s?k=${encodeURIComponent(query)}`;
+  return page > 1 ? `${url}&page=${page}` : url;
 }
 
 /**
@@ -38,8 +39,8 @@ export const amazonScraper: MarketplaceScraper = {
   marketplace: "AMAZON_TR",
   enabled: true,
 
-  async search(query, signal): Promise<ScrapedProduct[]> {
-    const html = await fetchHtml(searchUrl(query), signal);
+  async search(query, signal, page): Promise<ScrapedProduct[]> {
+    const html = await fetchHtml(searchUrl(query, page), signal);
     const $ = cheerio.load(html);
 
     const products: ScrapedProduct[] = [];

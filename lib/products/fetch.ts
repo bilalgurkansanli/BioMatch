@@ -11,10 +11,12 @@ import {
 import { buildSearchQuery, cacheKey } from "./query";
 import { inferTags, matchesCategory } from "./scrapers/parse";
 import {
+  activeScrapers,
   isScrapingEnabled,
   searchAllMarketplaces,
   type ScrapedProduct,
 } from "./scrapers";
+import { MIN_RECOMMENDATIONS } from "@/lib/recommendation/score";
 import type { Marketplace } from "@/types/chat";
 
 /**
@@ -38,6 +40,19 @@ export interface ProductQuery {
   budgetMax?: number | null;
   /** Plan sorularının cevapları: { usage: "gaming", connection: "wireless" } */
   preferences?: Record<string, string>;
+  /**
+   * Kaç EK arama sayfasının çekileceği. 0 = yalnızca ilk sayfa (varsayılan).
+   * Kullanıcı daha fazla ürün istediğinde yükseltilir.
+   */
+  searchDepth?: number;
+  /**
+   * Bu çağrının scraping için harcayabileceği süre (ms).
+   *
+   * Aynı tur içinde ikinci kez çağrıldığında (havuz derinleştirme) verilir:
+   * her çağrı kendi tam bütçesini açsaydı bir tur iki bütçe kadar sürerdi ve
+   * belgelenen 6 sn'lik sınır sessizce 12 sn olurdu.
+   */
+  budgetMs?: number;
 }
 
 export interface ProductQueryResult {
@@ -46,22 +61,103 @@ export interface ProductQueryResult {
   relaxed: "none" | "preferences" | "budget";
   /** Verinin nereden geldiği — kullanıcıya şeffaflık için. */
   source: "live" | "cache" | "mock";
+  /**
+   * Bu turda GERÇEKTEN ürün döndüren pazaryerleri.
+   *
+   * Kullanıcıya söylenmesi şart: üç mağazaya bakıp "en ucuz bu" demek,
+   * bakmadığımız mağazalarda daha ucuzu olmadığını iddia etmek olur.
+   * Doğru cümle "baktığım şu mağazalar içinde en ucuzu" — ve hangileri
+   * olduğunu bilmeden o cümle kurulamaz.
+   */
+  marketplaces: Marketplace[];
   /** Başarısız olan pazaryerleri; loglanır, kullanıcıya gösterilmez. */
   failures: { marketplace: Marketplace; error: string }[];
 }
 
 /**
- * Tüm pazaryeri aramaları için toplam süre bütçesi.
+ * Tüm ürün aramaları için toplam süre bütçesi.
  *
- * 6 sn, sağlıklı bir yanıtın (ölçülen: 1,3–2,4 sn) iki katından fazlası ama
- * kullanıcıyı bekletmeyecek kadar kısa. Önceki 12 sn'lik değer, site
- * yavaşlatma tuzağına düştüğünde her turu 12 sn bekletiyordu — sohbet için
- * kabul edilemez. Bütçe aşılırsa mock kataloğa düşülür, sohbet akar.
+ * 14 sn. Bu değer bir kez 12'den 6'ya İNDİRİLDİ (doğrudan pazaryeri
+ * scraper'ları sağlıklıyken 1,3–2,4 sn'de yanıt veriyordu; 12 sn yalnızca
+ * yavaşlatma tuzağına düşünce doluyordu ve her turu boşuna bekletiyordu).
+ * Akakçe'ye geçişle birlikte tablo değişti:
+ *
+ *   soğuk sorgu  ~10,6 sn   (Firecrawl sayfayı kendi tarafında render ediyor)
+ *   önbellekli    ~1,1 sn   (Firecrawl `maxAge` isabeti — ölçüm 2026-07-28)
+ *
+ * 6 sn'de kalsaydı HER YENİ kategori zaman aşımına uğrar, uygulama mock
+ * kataloğa düşer ve canlı fiyat vaadi yalnızca daha önce sorulmuş
+ * kategorilerde tutulurdu. 14 sn, soğuk sorguya nefes payı bırakır.
+ *
+ * Bekleme yalnızca İLK sorguda: hem Firecrawl'un hem uygulamanın önbelleği
+ * 6 saat, yani aynı kategorinin sonraki her sorgusu ~1 sn.
  */
-const SCRAPE_BUDGET_MS = 6_000;
+export const SCRAPE_BUDGET_MS = 14_000;
+
+/**
+ * Havuz derinleştirme çağrısına bırakılan en az süre.
+ *
+ * Kalan bütçe bunun altına düşerse genişletme zaten anlamlı bir sonuç
+ * döndüremez; yine de tek bir önbellek okuması için yeterli zaman kalsın.
+ */
+export const MIN_EXPANSION_BUDGET_MS = 1_500;
+
+/**
+ * Çekilecek en fazla EK sayfa sayısı.
+ *
+ * 2 = toplam 3 sayfa. Ölçüm: "oyuncu kablosuz mouse" için 3 sayfa 111 benzersiz
+ * ürün veriyor; bu, 5'er 5'er gösterildiğinde ~20 tur demek — kimsenin bir
+ * sohbette geçmeyeceği bir derinlik. Daha fazlası pazaryerine boşuna yük.
+ */
+export const MAX_SEARCH_DEPTH = 2;
 
 /** Üst bütçeye tanınan tolerans (bkz. conversation.ts — kullanıcıya bildirilir). */
 const BUDGET_TOLERANCE = 0.1;
+
+/**
+ * Bütçe TABANI: "5.000 TL" diyen kullanıcıya 2.000 TL'lik ürün gösterilmez.
+ *
+ * Kullanıcı bir rakam söylediğinde çoğunlukla bir TAVAN değil bir HEDEF
+ * bildiriyor — "5.000 TL" demek "bu civarda bir şey" demek. Eski davranışta
+ * bütçe yalnızca üst sınırdı ve skorlama ucuzu ödüllendirdiği için 5.000 TL
+ * diyen kullanıcıya 1.779 TL'lik kulaklık öneriliyordu (gözlemlendi
+ * 2026-07-28). Kullanıcının bakış açısından bu, bütçesinin duyulmaması.
+ *
+ * Taban ORANSAL: %20 aşağısı. 5.000 -> 4.000, 10.000 -> 8.000, 1.000 -> 800.
+ *
+ * Küçük bütçelerde band genişler. 100 TL'de %20 yalnızca 80–120 TL demek;
+ * o aralıkta ürün bulmak zor ve kullanıcı zaten kesin bir rakam kastetmiyor.
+ * Eşiğin altında %30 kullanılır: 100 -> 70.
+ *
+ * Taban ZORUNLU DEĞİL: yeterli aday bırakmıyorsa uygulanmaz (bkz.
+ * `fetchProducts`). Az ürün göstermek, bütçeyi duymamaktan iyidir ama hiç
+ * ürün göstermemekten kötüdür.
+ */
+const BUDGET_FLOOR_RATIO = 0.8;
+const SMALL_BUDGET_THRESHOLD = 500;
+const SMALL_BUDGET_FLOOR_RATIO = 0.7;
+
+function budgetFloor(budgetMax: number | null | undefined): number | null {
+  if (typeof budgetMax !== "number" || budgetMax <= 0) return null;
+
+  const ratio =
+    budgetMax < SMALL_BUDGET_THRESHOLD
+      ? SMALL_BUDGET_FLOOR_RATIO
+      : BUDGET_FLOOR_RATIO;
+
+  return budgetMax * ratio;
+}
+
+/**
+ * Kategori anahtar kelimelerinin geçirmesi gereken en az oran.
+ *
+ * Altına düşerse anahtar kelimeler güvenilmez sayılır ve süzgeç yok sayılır
+ * (bkz. `buildPool` — emniyet subabı). %20 bilinçli olarak düşük: süzgecin
+ * gerçekten çalıştığı durumlarda (mouse araması mouse pad getiriyor) eleme
+ * oranı bunun çok üstüne çıkmaz; %80'i eleyen bir süzgeç ayıklamıyor,
+ * kategoriyi ıskalıyordur.
+ */
+const MIN_KEYWORD_KEEP_RATIO = 0.2;
 
 // ---------------------------------------------------------------------------
 // Normalleştirme
@@ -81,6 +177,7 @@ function normalize(
     price: scraped.price,
     rating: scraped.rating,
     reviewCount: scraped.reviewCount,
+    sellerCount: scraped.sellerCount,
     // Arama sonuçlarında yalnızca satıştaki ürünler listelenir.
     inStock: true,
     imageUrl: scraped.imageUrl ?? `/products/${category}.svg`,
@@ -153,14 +250,33 @@ function matchesPreferences(
 async function buildPool(
   plan: CategoryPlan,
   preferences: Record<string, string>,
-): Promise<Pick<ProductQueryResult, "products" | "source" | "failures">> {
-  const searchQuery = buildSearchQuery(plan, preferences);
-  const key = cacheKey(plan.key, searchQuery);
+  searchDepth: number,
+  budgetMs: number,
+): Promise<
+  Pick<ProductQueryResult, "products" | "source" | "failures" | "marketplaces">
+> {
+  /**
+   * Etkin kaynakların HEPSİ sade sorgu istiyorsa tercihler sorguya eklenmez.
+   *
+   * "Hepsi" şartı bilinçli: karışık bir kümede sade sorgu, pazaryeri
+   * scraper'larının ilk eleme katmanını kaybettirirdi. Pratikte küme zaten tek
+   * tip oluyor (bkz. `activeScrapers`), ama yedeğe düşüldüğünde doğru davranış
+   * kendiliğinden geri gelsin.
+   */
+  const plainQuery = activeScrapers().every(
+    (scraper) => scraper.queryStyle === "plain",
+  );
 
-  const cached = readSearchCache(key);
-  if (cached) {
-    return { products: cached, source: "cache", failures: [] };
-  }
+  const searchQuery = buildSearchQuery(plan, preferences, plainQuery);
+
+  /**
+   * Çekilecek sayfalar. Sayfalama, havuzu derinleştirmenin ölçülmüş en etkili
+   * yolu: "oyuncu kablosuz mouse" için 3 sayfa 111 benzersiz ürün veriyor ve
+   * sayfalar arası çakışma yalnızca 3. Karşılaştırma için aynı ürünü farklı
+   * kelimelerle aramak ("gaming mouse") neredeyse hiç yeni sonuç getirmedi —
+   * pazaryeri arama motoru eşanlamlıları zaten aynı kümeye indiriyor.
+   */
+  const pages = Array.from({ length: searchDepth + 1 }, (_, index) => index + 1);
 
   /**
    * Mock katalog yalnızca küratörlü dört kategoriyi kapsar. Kullanıcı başka
@@ -170,53 +286,138 @@ async function buildPool(
   const mockPool = CATALOG.filter((product) => product.category === plan.key);
 
   if (!isScrapingEnabled()) {
-    return { products: mockPool, source: "mock", failures: [] };
+    return {
+      products: mockPool,
+      source: "mock",
+      failures: [],
+      marketplaces: [...new Set(mockPool.map((product) => product.marketplace))],
+    };
   }
 
+  /**
+   * Zaman bütçesi TÜM sorgular için ortaktır — genişletme, sohbeti bekletme
+   * sınırını değiştirmez. Bütçe biterse elde kalan sorguların sonucuyla
+   * devam edilir; yarım havuz, boş havuzdan iyidir.
+   *
+   * Pratikte pahalı olmamasının sebebi: genişletme turunda birincil sorgu
+   * zaten önbellekte olur, yalnızca yeni ifade ağa çıkar.
+   */
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), SCRAPE_BUDGET_MS);
+  const timer = setTimeout(() => controller.abort(), budgetMs);
+
+  const products: CatalogProduct[] = [];
+  const failures: ProductQueryResult["failures"] = [];
+  let liveQueries = 0;
 
   try {
-    const results = await searchAllMarketplaces(searchQuery, controller.signal);
+    for (const page of pages) {
+      const key = cacheKey(plan.key, searchQuery, page);
 
-    const failures = results
-      .filter((result) => result.error)
-      .map((result) => ({
-        marketplace: result.marketplace,
-        error: result.error as string,
-      }));
+      const cached = readSearchCache(key);
+      if (cached) {
+        products.push(...cached);
+        continue;
+      }
 
-    for (const result of results) {
-      console.info(
-        `[scrape] ${result.marketplace} q="${searchQuery}" ` +
-          `${result.products.length} ürün ${result.durationMs}ms` +
-          (result.error ? ` hata="${result.error}"` : ""),
+      const results = await searchAllMarketplaces(
+        searchQuery,
+        controller.signal,
+        page,
       );
-    }
 
-    const products = results
-      .flatMap((result) => result.products)
+      for (const result of results) {
+        console.info(
+          `[scrape] ${result.marketplace} q="${searchQuery}" s${page} ` +
+            `${result.products.length} ürün ${result.durationMs}ms` +
+            (result.error ? ` hata="${result.error}"` : ""),
+        );
+
+        if (result.error) {
+          failures.push({
+            marketplace: result.marketplace,
+            error: result.error,
+          });
+        }
+      }
+
+      const scrapedAll = results.flatMap((result) => result.products);
+
       // Arama motoru alakasız ürün getirebilir (mouse pad, kılıf, çanta).
-      .filter((scraped) => matchesCategory(plan.keywords, scraped.name))
-      .map((scraped) => normalize(scraped, plan.key));
+      const strict = scrapedAll.filter((scraped) =>
+        matchesCategory(plan.keywords, scraped.name),
+      );
 
-    if (products.length === 0) {
-      // Hepsi başarısız ya da hiç sonuç yok: mock veriyle devam et.
-      return { products: mockPool, source: "mock", failures };
+      /**
+       * EMNİYET SUBABI: anahtar kelimeler havuzun neredeyse tamamını eliyorsa
+       * onlara güvenilmez.
+       *
+       * Anahtar kelimeler LLM üretimi ve her koşuda değişiyor. Bir koşuda
+       * `["gözlük", "deniz", "yüzme"]` gelirken diğerinde `["deniz gözlüğü",
+       * "yüzme", "dalış"]` geliyor; ikincisi çok kelimeli olduğu için 32
+       * üründen 31'ini eliyor ve kullanıcı tek ürün görüyor (gözlemlendi
+       * 2026-07-28). Prompt'u düzeltmek yardımcı olur ama garanti değildir —
+       * modelin her seferinde uyacağını varsaymak, hatayı tekrar davet etmek.
+       *
+       * Subap açıldığında yalnızca aksesuar tuzakları elenir; asıl alaka
+       * kararını seçim katmanı zaten veriyor (bkz. lib/chat/select.ts).
+       */
+      const keywordsUsable =
+        scrapedAll.length === 0 ||
+        strict.length >= scrapedAll.length * MIN_KEYWORD_KEEP_RATIO;
+
+      const kept = keywordsUsable
+        ? strict
+        : scrapedAll.filter((scraped) => matchesCategory([], scraped.name));
+
+      const fresh = kept.map((scraped) => normalize(scraped, plan.key));
+
+      /**
+       * Süzgecin ne kadar elediği AYRICA loglanır. Yukarıdaki satır kaynağın
+       * kaç ürün döndürdüğünü söylüyor, bu satır elimizde kaç tanesinin
+       * kaldığını — ikisi arasındaki fark sessizce kaybolduğunda "kaynak az
+       * ürün verdi" ile "anahtar kelimelerimiz yanlış" ayırt edilemiyor.
+       */
+      if (scrapedAll.length !== fresh.length || !keywordsUsable) {
+        console.info(
+          `[scrape] kategori süzgeci: ${scrapedAll.length} -> ${fresh.length}` +
+            (keywordsUsable ? "" : " (SUBAP AÇILDI — anahtar kelimeler elendi)") +
+            ` (anahtar kelimeler: ${plan.keywords.join(", ") || "yok"})`,
+        );
+      }
+
+      if (fresh.length === 0) continue;
+
+      liveQueries += 1;
+      products.push(...fresh);
+
+      writeSearchCache(key, fresh);
+
+      // Kalıcı kayıt yanıtı bekletmemeli; yanıt gönderildikten sonra çalışır.
+      after(() => persistToProductCache(fresh));
     }
-
-    writeSearchCache(key, products);
-
-    // Kalıcı kayıt yanıtı bekletmemeli; yanıt gönderildikten sonra çalışır.
-    after(() => persistToProductCache(products));
-
-    return { products, source: "live", failures };
   } catch (cause) {
-    console.error("[scrape] Beklenmeyen hata, mock veriye düşülüyor.", cause);
-    return { products: mockPool, source: "mock", failures: [] };
+    console.error("[scrape] Beklenmeyen hata.", cause);
   } finally {
     clearTimeout(timer);
   }
+
+  if (products.length === 0) {
+    // Hepsi başarısız ya da hiç sonuç yok: mock veriyle devam et.
+    return {
+      products: mockPool,
+      source: "mock",
+      failures,
+      marketplaces: [...new Set(mockPool.map((product) => product.marketplace))],
+    };
+  }
+
+  return {
+    products,
+    source: liveQueries > 0 ? "live" : "cache",
+    failures,
+    // Ürün DÖNDÜREN pazaryerleri; hata verenler listeye girmez.
+    marketplaces: [...new Set(products.map((product) => product.marketplace))],
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -234,7 +435,12 @@ export async function fetchProducts(
   query: ProductQuery,
 ): Promise<ProductQueryResult> {
   const preferences = query.preferences ?? {};
-  const pool = await buildPool(query.plan, preferences);
+  const pool = await buildPool(
+    query.plan,
+    preferences,
+    query.searchDepth ?? 0,
+    query.budgetMs ?? SCRAPE_BUDGET_MS,
+  );
 
   const available = pool.products.filter((product) => product.inStock);
 
@@ -243,6 +449,23 @@ export async function fetchProducts(
       matchesBudget(product, query.budgetMin, query.budgetMax) &&
       matchesPreferences(product, preferences, query.plan),
   );
+
+  /**
+   * Bütçe tabanı EN ÖNCE denenir, ama yeterli aday bırakırsa uygulanır.
+   *
+   * Kullanıcı zaten bir alt sınır söylediyse (`budgetMin`) ona dokunulmaz —
+   * onun verdiği sayı bizim tahminimizden iyidir.
+   */
+  const floor = query.budgetMin === null ? budgetFloor(query.budgetMax) : null;
+
+  if (floor !== null) {
+    const nearBudget = strict.filter((product) => product.price >= floor);
+
+    if (nearBudget.length >= MIN_RECOMMENDATIONS) {
+      return { ...pool, products: nearBudget, relaxed: "none" };
+    }
+  }
+
   if (strict.length > 0) {
     return { ...pool, products: strict, relaxed: "none" };
   }

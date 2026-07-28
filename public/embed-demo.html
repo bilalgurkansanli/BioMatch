@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>BioMatch gömme örneği</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 48px 24px;
+        font: 15px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+        color: #111827;
+        background: #f9fafb;
+      }
+      main { max-width: 640px; margin: 0 auto; }
+      h1 { font-size: 22px; margin: 0 0 8px; }
+      p { color: #4b5563; }
+      pre {
+        background: #111827;
+        color: #e5e7eb;
+        padding: 14px 16px;
+        border-radius: 10px;
+        overflow-x: auto;
+        font-size: 13px;
+      }
+      code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .note {
+        border-left: 3px solid #f59e0b;
+        background: #fffbeb;
+        padding: 12px 16px;
+        border-radius: 0 8px 8px 0;
+        font-size: 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>BioMatch gömme örneği</h1>
+      <p>
+        Bu sayfa, BioMatch'in bir siteye nasıl eklendiğini gösteren canlı
+        örnektir. Sağ alttaki düğme bu sayfaya aşağıdaki tek satırla geldi:
+      </p>
+
+      <pre><code>&lt;script src="https://SUNUCUNUZ/embed.js" defer&gt;&lt;/script&gt;</code></pre>
+
+      <p>Seçenekler:</p>
+      <pre><code>&lt;script
+  src="https://SUNUCUNUZ/embed.js"
+  data-label="Ürün asistanı"
+  data-position="left"
+  data-open="true"
+  defer
+&gt;&lt;/script&gt;</code></pre>
+
+      <div class="note">
+        <strong>Kurulum notu:</strong> Sohbet, BioMatch sunucusundaki
+        <code>/embed</code> sayfasını bir iframe içinde açar. Kendi sitenizden
+        çalışması için BioMatch tarafında
+        <code>EMBED_ALLOWED_ORIGINS</code> değişkenine sitenizin adresini
+        eklemeniz gerekir; aksi halde tarayıcı çerçevelemeyi engeller.
+      </div>
+    </main>
+
+    <script src="/embed.js" data-label="Ürün asistanı" defer></script>
+  </body>
+</html>
