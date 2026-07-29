@@ -5,11 +5,7 @@ import { z } from "zod";
 import { CATEGORIES } from "@/lib/products/catalog";
 import type { PriorityMode } from "@/lib/recommendation/score";
 
-import {
-  classifyApiKeyFailure,
-  describeApiError,
-  type ApiKeyFailure,
-} from "./api-key";
+import { cachedSystem, describeApiError } from "./llm-error";
 import { MAX_REQUESTED_RECOMMENDATIONS } from "@/lib/recommendation/score";
 
 import { isShowAgainRequest, type Refinement } from "./conversation";
@@ -86,13 +82,6 @@ export interface Understanding {
    * kullanıcı adına yanlış bir tercih kaydediliyordu.
    */
   question: string | null;
-  /**
-   * Kullanıcının kendi anahtarı reddedildiyse sebebi.
-   *
-   * Sohbet kural tabanlı yola düşüp çalışmaya devam eder; bu alan yalnızca
-   * kullanıcıya "anahtarın çalışmadı" diyebilmek için taşınır.
-   */
-  apiKeyFailure: ApiKeyFailure;
   /** Hangi yolun kullanıldığı; loglama ve teşhis için. */
   source: "llm" | "rules";
 }
@@ -271,10 +260,9 @@ async function understandWithClaude(
   message: string,
   pendingQuestion: PlanQuestion | null,
   hasRecommendation: boolean,
-  apiKey: string | null,
 ): Promise<Understanding | null> {
-  // Anahtar verilmediyse SDK ortam değişkenine düşer (sunucunun anahtarı).
-  const client = new Anthropic(apiKey ? { apiKey } : undefined);
+  // Anahtarı SDK `ANTHROPIC_API_KEY` ortam değişkeninden okur.
+  const client = new Anthropic();
 
   const response = await client.messages.parse({
     model: MODEL,
@@ -287,7 +275,7 @@ async function understandWithClaude(
      */
     output_config: { format: zodOutputFormat(ExtractionSchema) },
     max_tokens: 1024,
-    system: `${SYSTEM_IDENTITY}\n\n${EXTRACTION_PROMPT}`,
+    system: cachedSystem(`${SYSTEM_IDENTITY}\n\n${EXTRACTION_PROMPT}`),
     messages: [
       {
         role: "user",
@@ -309,7 +297,6 @@ async function understandWithClaude(
       excludeBrand: null,
       requestedCount: null,
       question: null,
-      apiKeyFailure: null,
       source: "llm",
     };
   }
@@ -359,8 +346,7 @@ async function understandWithClaude(
             MAX_REQUESTED_RECOMMENDATIONS,
           )
         : null,
-    apiKeyFailure: null,
-    source: "llm",
+    source:"llm",
   };
 }
 
@@ -735,8 +721,7 @@ function understandWithRules(
     refinement,
     excludeBrand,
     requestedCount: parseRequestedCount(text),
-    apiKeyFailure: null,
-    source: "rules",
+    source:"rules",
   };
 }
 
@@ -765,20 +750,17 @@ export async function understand(
   message: string,
   pendingQuestion: PlanQuestion | null,
   hasRecommendation = false,
-  apiKey: string | null = null,
 ): Promise<Understanding> {
   const clean = sanitizeUserText(message);
   const rules = understandWithRules(clean, pendingQuestion, hasRecommendation);
 
-  // Kullanıcının anahtarı varsa sunucununkine gerek yok.
-  if (!apiKey && !process.env.ANTHROPIC_API_KEY) return rules;
+  if (!process.env.ANTHROPIC_API_KEY) return rules;
 
   try {
     const llm = await understandWithClaude(
       clean,
       pendingQuestion,
       hasRecommendation,
-      apiKey,
     );
     if (!llm) return rules;
 
@@ -820,24 +802,15 @@ export async function understand(
       excludeBrand: llm.excludeBrand ?? rules.excludeBrand,
       // Sayıyı iki yol da kaçırmamalı; biri yakalarsa yeter.
       requestedCount: llm.requestedCount ?? rules.requestedCount,
-      apiKeyFailure: null,
       source: "llm",
     };
   } catch (cause) {
-    // Ham hata nesnesi loglanmaz — kullanıcının anahtarını taşıyor olabilir.
+    // Ham hata nesnesi loglanmaz — sunucunun anahtarını taşıyor olabilir.
     console.warn(
       `[understand] LLM çıkarımı başarısız, kurallara düşülüyor. ${describeApiError(cause)}`,
     );
 
-    /**
-     * Sohbet yine de akar; ama hata KULLANICININ anahtarından geliyorsa
-     * bunu söylemeliyiz. Aksi halde anahtarının çalıştığını sanıp körelmiş
-     * bir asistanla konuşur.
-     */
-    return {
-      ...rules,
-      apiKeyFailure: apiKey ? classifyApiKeyFailure(cause) : null,
-    };
+    return rules;
   }
 }
 

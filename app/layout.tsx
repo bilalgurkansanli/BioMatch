@@ -3,6 +3,9 @@ import { Geist, Geist_Mono } from "next/font/google";
 
 import "./globals.css";
 
+import { Analytics } from "@/components/analytics/Analytics";
+import { CookieBanner } from "@/components/analytics/CookieBanner";
+
 /**
  * Uygulama genelinde kullanılan fontlar. `next/font` fontları build sırasında
  * self-host eder; bu sayede harici istek yapılmaz ve CLS (layout shift) oluşmaz.
@@ -63,6 +66,14 @@ export default function RootLayout({
       */}
       <body className="flex min-h-full flex-col bg-background text-foreground">
         {children}
+
+        {/*
+          İkisi de kök düzende: `/` ve `/embed` dahil her sayfada aynı kural
+          geçerli olsun. `Analytics` onay verilmemişken hiçbir şey çizmez, yani
+          gömülü sürümde de izinsiz bir istek çıkmaz.
+        */}
+        <CookieBanner />
+        <Analytics />
       </body>
     </html>
   );

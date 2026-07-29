@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 
-import { classifyApiKeyFailure, describeApiError, type ApiKeyFailure } from "./api-key";
+import { describeApiError } from "./llm-error";
 import type { ShownProduct } from "./conversation";
 import type { CategoryPlan, PlanQuestion } from "./plan";
 import {
@@ -134,12 +134,6 @@ Kurallar:
 const LIST_OPEN = "<gosterilen_urunler>";
 const LIST_CLOSE = "</gosterilen_urunler>";
 
-export interface AnswerResult {
-  /** Üretilen yanıt; üretilemediyse null. */
-  text: string | null;
-  /** Kullanıcının kendi anahtarı reddedildiyse sebebi. */
-  apiKeyFailure: ApiKeyFailure;
-}
 
 const lira = new Intl.NumberFormat("tr-TR", { maximumFractionDigits: 0 });
 
@@ -176,7 +170,6 @@ export async function answerProductQuestion(
   question: string,
   plan: CategoryPlan | null,
   pending: PlanQuestion | null,
-  apiKey: string | null = null,
   /**
    * Kullanıcıya EN SON gösterilen ürünler. Doluysa soru listeyle ilgilidir ve
    * asistanın içlerinden birini önermesine izin verilir.
@@ -184,10 +177,8 @@ export async function answerProductQuestion(
   shown: ShownProduct[] = [],
   /** Kullanıcının bütçe/performans önceliği — seçimi buna göre yapsın. */
   priority: string | null = null,
-): Promise<AnswerResult> {
-  if (!apiKey && !process.env.ANTHROPIC_API_KEY) {
-    return { text: null, apiKeyFailure: null };
-  }
+): Promise<string | null> {
+  if (!process.env.ANTHROPIC_API_KEY) return null;
 
   const hasList = shown.length > 0;
 
@@ -207,7 +198,7 @@ export async function answerProductQuestion(
     .join("\n");
 
   try {
-    const client = new Anthropic(apiKey ? { apiKey } : undefined);
+    const client = new Anthropic();
 
     const response = await client.messages.parse({
       model: MODEL,
@@ -224,12 +215,10 @@ export async function answerProductQuestion(
       ],
     });
 
-    if (response.stop_reason === "refusal") {
-      return { text: null, apiKeyFailure: null };
-    }
+    if (response.stop_reason === "refusal") return null;
 
     const parsed = response.parsed_output;
-    if (!parsed?.answered) return { text: null, apiKeyFailure: null };
+    if (!parsed?.answered) return null;
 
     // Önce temizlik (geniş sınırla), sonra cümle sınırında kısaltma.
     const clean = sanitizeModelText(parsed.answer, MAX_ANSWER_CHARS * 3);
@@ -245,17 +234,14 @@ export async function answerProductQuestion(
      */
     if (text && hasForeignLetters(text)) {
       console.warn("[answer] Yanıt yabancı harf içeriyor, gösterilmedi.");
-      return { text: null, apiKeyFailure: null };
+      return null;
     }
 
-    return { text: text || null, apiKeyFailure: null };
+    return text || null;
   } catch (cause) {
-    // Ham hata nesnesi loglanmaz — kullanıcının anahtarını taşıyor olabilir.
+    // Ham hata nesnesi loglanmaz — sunucunun anahtarını taşıyor olabilir.
     console.warn(`[answer] Soru yanıtlanamadı. ${describeApiError(cause)}`);
 
-    return {
-      text: null,
-      apiKeyFailure: apiKey ? classifyApiKeyFailure(cause) : null,
-    };
+    return null;
   }
 }

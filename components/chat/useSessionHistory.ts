@@ -8,14 +8,15 @@ import type { SessionSummary } from "@/lib/chat/session-store";
  * ---------------------------------------------------------------------------
  * Sohbet geçmişi — tarayıcı tarafı
  * ---------------------------------------------------------------------------
- * Oturumlar ANONİM: veritabanında `userId` boş. Dolayısıyla sunucu "bu
- * kullanıcının sohbetleri" diye bir sorgu yapamaz. Bunun yerine tarayıcı kendi
- * açtığı oturumların kimliklerini `localStorage`'da tutar ve sunucudan yalnızca
- * o kimliklerin özetini ister.
+ * Geçmiş YALNIZCA giriş yapmış kullanıcıya aittir ve sunucudan `userId` ile
+ * gelir — yani cihaza değil hesaba bağlıdır. Misafirin geçmişi yoktur (açılış
+ * ekranındaki vaat bu, bkz. components/chat/WelcomeGate.tsx) ve girişsiz
+ * kullanıcı için hiç istek atılmaz.
  *
- * Bunun doğrudan sonucu: geçmiş CİHAZA bağlıdır. Başka tarayıcıda ya da gizli
- * pencerede görünmez. Giriş özelliği eklendiğinde liste sunucudan `userId` ile
- * gelmeli; o zaman bu dosya sadeleşir.
+ * `localStorage` listesi neden hâlâ duruyor: kullanıcı giriş yapmadan ÖNCE bir
+ * sohbet açmış olabilir. O oturum veritabanında sahipsizdir ve `userId`
+ * sorgusuna düşmez; kimliği tarayıcıdan taşıyıp listeye katmasak, giriş yapan
+ * kullanıcı az önceki sohbetini kaybederdi.
  * ---------------------------------------------------------------------------
  */
 
@@ -85,42 +86,37 @@ async function fetchSummaries(ids: string[]): Promise<SessionSummary[] | null> {
   }
 }
 
-export function useSessionHistory() {
+export function useSessionHistory(isSignedIn: boolean) {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
 
   /**
    * İlk yükleme.
    *
-   * Kimlik yoksa hiç `setState` çağrılmaz — başlangıç durumu zaten boş liste.
-   * Efekt içinde senkron `setState` cascading render'a yol açıyor (React
-   * uyarısı); tek `setSessions` çağrısı `await`'ten SONRA.
+   * Girişsizken hiç istek atılmaz — misafirin geçmişi yok, sunucu da boş liste
+   * dönerdi. Efekt içinde senkron `setState` cascading render'a yol açıyor
+   * (React uyarısı); tek `setSessions` çağrısı `await`'ten SONRA.
    */
   useEffect(() => {
-    const ids = readIds();
-    if (ids.length === 0) return;
+    if (!isSignedIn) return;
 
     let cancelled = false;
 
-    void fetchSummaries(ids).then((result) => {
+    void fetchSummaries(readIds()).then((result) => {
       if (!cancelled && result) setSessions(result);
     });
 
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [isSignedIn]);
 
   /** Sunucudan özetleri tazeler — olay işleyicilerden çağrılır. */
   const refresh = useCallback(async () => {
-    const ids = readIds();
-    if (ids.length === 0) {
-      setSessions([]);
-      return;
-    }
+    if (!isSignedIn) return;
 
-    const result = await fetchSummaries(ids);
+    const result = await fetchSummaries(readIds());
     if (result) setSessions(result);
-  }, []);
+  }, [isSignedIn]);
 
   /** Yeni oturum kimliğini listenin başına ekler. */
   const remember = useCallback((id: string) => {

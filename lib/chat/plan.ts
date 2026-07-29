@@ -3,12 +3,10 @@ import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 
 import { findCategory } from "@/lib/products/catalog";
+import { afterResponse } from "@/lib/products/after-response";
+import { readProfile, writeProfile } from "@/lib/products/category-profile";
 
-import {
-  classifyApiKeyFailure,
-  describeApiError,
-  type ApiKeyFailure,
-} from "./api-key";
+import { cachedSystem, describeApiError } from "./llm-error";
 import {
   SYSTEM_IDENTITY,
   USER_TEXT_CLOSE,
@@ -340,20 +338,6 @@ function fallbackPlan(label: string): CategoryPlan {
 // Önbellek
 // ---------------------------------------------------------------------------
 
-/**
- * Plan kategori başına bir kez üretilir. Aynı kategoriyi arayan her kullanıcı
- * için LLM çağırmanın anlamı yok — sorular kullanıcıya özel değil.
- */
-const globalForPlans = globalThis as unknown as {
-  biomatchPlans?: Map<string, CategoryPlan>;
-};
-
-const planCache = globalForPlans.biomatchPlans ?? new Map<string, CategoryPlan>();
-
-if (process.env.NODE_ENV !== "production") {
-  globalForPlans.biomatchPlans = planCache;
-}
-
 // ---------------------------------------------------------------------------
 // Giriş noktası
 // ---------------------------------------------------------------------------
@@ -362,8 +346,6 @@ export interface PlanResult {
   plan: CategoryPlan | null;
   /** Ürün yasa dışı/zararlı bulunduysa true — kullanıcıya kibarca reddedilir. */
   disallowed: boolean;
-  /** Kullanıcının kendi anahtarı reddedildiyse sebebi. */
-  apiKeyFailure?: ApiKeyFailure;
 }
 
 /**
@@ -371,10 +353,7 @@ export interface PlanResult {
  *
  * @param label Kullanıcının aradığı ürünün adı ("deniz gözlüğü").
  */
-export async function buildCategoryPlan(
-  label: string,
-  apiKey: string | null = null,
-): Promise<PlanResult> {
+export async function buildCategoryPlan(label: string): Promise<PlanResult> {
   const cleanLabel = sanitizeUserText(label).slice(0, 60);
   if (!cleanLabel) return { plan: null, disallowed: false };
 
@@ -390,24 +369,31 @@ export async function buildCategoryPlan(
   const curated = curatedPlan(key);
   if (curated) return { plan: curated, disallowed: false };
 
-  // 3. Önbellek
-  const cached = planCache.get(key);
-  if (cached) return { plan: cached, disallowed: false };
+  /**
+   * 3. Kalıcı önbellek.
+   *
+   * Sorular kullanıcıya özel değil, kategoriye özel. Daha önemlisi: aynı
+   * kategori için AYNI soruların sorulması gerekiyor. Bellek önbelleği bunu
+   * sağlayamıyordu — her soğuk başlangıçta plan yeniden üretiliyor ve sorular
+   * değişiyordu.
+   */
+  const profile = await readProfile(key);
+  if (profile.plan) return { plan: profile.plan, disallowed: false };
 
-  // 4. LLM yoksa sade plana düş. Kullanıcının anahtarı da bir LLM yoludur.
-  if (!apiKey && !process.env.ANTHROPIC_API_KEY) {
+  // 4. LLM yoksa sade plana düş.
+  if (!process.env.ANTHROPIC_API_KEY) {
     return { plan: fallbackPlan(cleanLabel), disallowed: false };
   }
 
   // 5. LLM ile üret
   try {
-    const client = new Anthropic(apiKey ? { apiKey } : undefined);
+    const client = new Anthropic();
 
     const response = await client.messages.parse({
       model: MODEL,
       output_config: { format: zodOutputFormat(PlanSchema) },
       max_tokens: 1024,
-      system: `${SYSTEM_IDENTITY}\n\n${PLAN_PROMPT}`,
+      system: cachedSystem(`${SYSTEM_IDENTITY}\n\n${PLAN_PROMPT}`),
       messages: [
         {
           role: "user",
@@ -455,22 +441,20 @@ export async function buildCategoryPlan(
     }
 
     /**
-     * Önbelleğe YALNIZCA sunucu anahtarıyla üretilenler girmez — plan
-     * kullanıcıya özel değildir, kim ürettiyse üretsin aynıdır. Anahtarın
-     * kendisi önbelleğe girmiyor, yalnızca çıktısı.
+     * Yazma yanıtı BEKLETMEZ ama kaybolmasına da izin verilmez: sunucusuz
+     * ortamda beklenmeyen bir söz, işlev donduğunda yarıda kalıyor
+     * (bkz. lib/products/after-response.ts). Kaybolduğunda plan hiç
+     * kalıcılaşmaz ve sorular yeniden üretilmeye devam ederdi.
      */
-    planCache.set(key, plan);
+    afterResponse(() => writeProfile(key, { plan }));
+
     return { plan, disallowed: false };
   } catch (cause) {
-    // Ham hata nesnesi loglanmaz — kullanıcının anahtarını taşıyor olabilir.
+    // Ham hata nesnesi loglanmaz — sunucunun anahtarını taşıyor olabilir.
     console.warn(
       `[plan] Üretim başarısız, sade plana düşülüyor. ${describeApiError(cause)}`,
     );
 
-    return {
-      plan: fallbackPlan(cleanLabel),
-      disallowed: false,
-      apiKeyFailure: apiKey ? classifyApiKeyFailure(cause) : null,
-    };
+    return { plan: fallbackPlan(cleanLabel), disallowed: false };
   }
 }

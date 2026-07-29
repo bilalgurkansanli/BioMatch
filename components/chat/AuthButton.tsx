@@ -1,10 +1,8 @@
 "use client";
 
-import { useState } from "react";
-
 import { LogIn, LogOut } from "lucide-react";
 
-import { createSupabaseBrowserClient } from "@/lib/supabase/client";
+import { IS_AUTH_CONFIGURED, useGoogleSignIn } from "./useGoogleSignIn";
 
 /**
  * ---------------------------------------------------------------------------
@@ -24,50 +22,16 @@ interface AuthButtonProps {
   user: AuthUser | null;
 }
 
-/**
- * Auth yapılandırılmış mı?
- *
- * `NEXT_PUBLIC_*` değişkenleri derleme anında gömülür, yani bu kontrol
- * tarayıcıda da çalışır. Yapılandırılmamışken düğmeyi göstermek, tıklayınca
- * sessizce hiçbir şey yapmayan bir düğme demek olurdu — kullanıcı için
- * bozuk, teşhis için görünmez.
- */
-const IS_AUTH_CONFIGURED = Boolean(
-  process.env.NEXT_PUBLIC_SUPABASE_URL &&
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
-);
-
 export function AuthButton({ user }: AuthButtonProps) {
-  const [isPending, setPending] = useState(false);
+  const { signIn, isPending } = useGoogleSignIn();
 
   if (!IS_AUTH_CONFIGURED) return null;
-
-  async function signIn() {
-    setPending(true);
-
-    try {
-      const supabase = createSupabaseBrowserClient();
-
-      await supabase.auth.signInWithOAuth({
-        provider: "google",
-        options: {
-          /**
-           * Dönüş adresi ÇALIŞMA ZAMANINDA hesaplanır. Sabit yazılsaydı
-           * yerelde, önizleme dağıtımında ve üretimde ayrı ayrı bozulurdu.
-           */
-          redirectTo: `${window.location.origin}/auth/callback`,
-        },
-      });
-    } catch {
-      setPending(false);
-    }
-  }
 
   if (!user) {
     return (
       <button
         type="button"
-        onClick={() => void signIn()}
+        onClick={signIn}
         disabled={isPending}
         className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium transition-colors hover:border-brand hover:text-brand disabled:opacity-50"
       >

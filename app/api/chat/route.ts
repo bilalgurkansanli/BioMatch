@@ -22,17 +22,18 @@ import {
   type Refinement,
 } from "@/lib/chat/conversation";
 import { answerProductQuestion } from "@/lib/chat/answer";
-import { readApiKey, type ApiKeyFailure } from "@/lib/chat/api-key";
 import { buildCategoryPlan, type CategoryPlan } from "@/lib/chat/plan";
 import { toCategoryKey } from "@/lib/chat/safety";
 import {
   consumeQuota,
-  identityHash,
+  isExhausted,
+  quotaIdentity,
   readQuota,
-  unlimitedQuota,
 } from "@/lib/chat/quota";
 import { selectProducts } from "@/lib/chat/select";
 import { getChatStore } from "@/lib/chat/session-store";
+import { limitsFor, resolveTier } from "@/lib/chat/tier";
+import { getCurrentUser } from "@/lib/supabase/server";
 import { toPriorityMode, understand } from "@/lib/chat/understand";
 import {
   MAX_SEARCH_DEPTH,
@@ -87,10 +88,22 @@ export const runtime = "nodejs";
  */
 export const maxDuration = 30;
 
-const RequestSchema = z.object({
-  sessionId: z.string().min(1).nullable(),
-  message: z.string().trim().min(1).max(2000),
-});
+/**
+ * Şema KATMANA göre kuruluyor, sabit değil.
+ *
+ * Mesaj uzunluğu katmanın sınırı (bkz. lib/chat/tier.ts). Bu kontrolün
+ * sunucuda olması şart: arayüzdeki `maxLength` yalnızca dürüst tarayıcıyı
+ * bağlar, `curl` ile atılan isteği değil.
+ *
+ * `trim()` uzunluk ölçümünden ÖNCE çalışıyor; baştaki boşluklarla sınırı
+ * doldurmak işe yaramıyor.
+ */
+function requestSchema(maxChars: number) {
+  return z.object({
+    sessionId: z.string().min(1).nullable(),
+    message: z.string().trim().min(1).max(maxChars),
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Hız sınırı
@@ -105,20 +118,6 @@ const RequestSchema = z.object({
  */
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX = 20;
-
-/**
- * Kendi anahtarını getiren kullanıcının sınırı.
- *
- * Neden sınırsız DEĞİL: hız sınırı iki ayrı şeyi koruyor — bizim LLM
- * maliyetimizi ve pazaryerlerine binen yükü. Kullanıcının anahtarı
- * birincisini üstlenir, ikincisini değil. Her sohbet turu hâlâ Hepsiburada ve
- * Amazon'a istek atıyor; orada saygılı davranma sorumluluğu bizde kalıyor
- * (bkz. lib/products/scrapers/http.ts).
- *
- * Kullanıcıya vaat edilen "sınırsız soru" günlük kotayla ilgilidir; dakikalık
- * tavan ikisinde de vardır, yalnızca yükselir.
- */
-const RATE_LIMIT_MAX_OWN_KEY = 60;
 
 const globalForRate = globalThis as unknown as {
   biomatchRate?: Map<string, number[]>;
@@ -272,21 +271,26 @@ function assistantMessage(
 }
 
 export async function POST(request: Request): Promise<Response> {
-  /**
-   * Kullanıcının kendi anahtarı. Bu değer hiçbir yere YAZILMAZ: veritabanına,
-   * oturuma ve loga değil. Yalnızca bu turdaki LLM çağrılarına verilir.
-   */
-  const apiKey = readApiKey(request);
-
   // --- 0. Hız sınırı --------------------------------------------------------
-  const limit = apiKey ? RATE_LIMIT_MAX_OWN_KEY : RATE_LIMIT_MAX;
-
-  if (!allowRequest(clientKey(request), limit)) {
+  if (!allowRequest(clientKey(request), RATE_LIMIT_MAX)) {
     return NextResponse.json(
       { error: "Çok fazla istek gönderdin. Bir dakika sonra tekrar dener misin?" },
       { status: 429, headers: { "retry-after": "60" } },
     );
   }
+
+  /**
+   * --- Katman ---------------------------------------------------------------
+   * Oturum SUNUCUDA doğrulanır (`getUser()`, `getSession()` değil): çerezdeki
+   * veriye bakıp "üye" demek, istemcinin kendi sınırını yükseltmesine izin
+   * vermek olurdu.
+   *
+   * Bir Supabase turu (~100-200 ms) maliyeti var; turun geri kalanının yanında
+   * ihmal edilebilir ve sınırın tek doğru kaynağı bu.
+   */
+  const user = await getCurrentUser();
+  const tier = resolveTier({ isSignedIn: user !== null });
+  const limits = limitsFor(tier);
 
   // --- 1. Girdi doğrulama ---------------------------------------------------
   let payload: unknown;
@@ -296,8 +300,29 @@ export async function POST(request: Request): Promise<Response> {
     return NextResponse.json({ error: "Geçersiz JSON gövdesi." }, { status: 400 });
   }
 
-  const parsed = RequestSchema.safeParse(payload);
+  const parsed = requestSchema(limits.maxMessageChars).safeParse(payload);
   if (!parsed.success) {
+    /**
+     * Uzunluk hatası AYRI bir mesaj alıyor. "Geçersiz istek." demek, sınırı
+     * arayüzden değil de yapıştırarak aşan kullanıcıya hiçbir şey anlatmıyor;
+     * neyi kısaltacağını bilemez.
+     */
+    const tooLong =
+      typeof (payload as { message?: unknown })?.message === "string" &&
+      (payload as { message: string }).message.trim().length >
+        limits.maxMessageChars;
+
+    if (tooLong) {
+      return NextResponse.json(
+        {
+          error:
+            `Mesajın çok uzun. Tek mesajda en fazla ` +
+            `${limits.maxMessageChars} karakter yazabilirsin.`,
+        },
+        { status: 400 },
+      );
+    }
+
     return NextResponse.json(
       { error: "Geçersiz istek.", issues: z.treeifyError(parsed.error) },
       { status: 400 },
@@ -328,33 +353,51 @@ export async function POST(request: Request): Promise<Response> {
      */
     const hadRecommendation = state.shownIds.length > 0;
     let refinement: Refinement = "none";
-    /** Kullanıcının anahtarı reddedildiyse sebebi — yanıtla birlikte bildirilir. */
-    let apiKeyFailure: ApiKeyFailure = null;
-    /** Kota bu turda bittiyse arayüz API anahtarı seçeneğini öne çıkarır. */
+    /** Kota bu turda bittiyse arayüz bunu bildirir. */
     let quotaExhausted = false;
 
     /**
-     * Günlük kota. Kendi anahtarını getiren kullanıcı sayaçtan hiç geçmez.
-     *
-     * Kimlik olarak IP'nin kendisi DEĞİL, tuzlanmış özeti kullanılır
+     * Kimlik üyede hesap, misafirde IP — her iki durumda da tuzlanmış özet
      * (bkz. lib/chat/quota.ts).
      */
-    const quotaId = identityHash(clientKey(request));
-    const quota = apiKey ? unlimitedQuota() : await readQuota(quotaId);
+    const quotaId = quotaIdentity({
+      userId: user?.id ?? null,
+      clientKey: clientKey(request),
+    });
+
+    /** Bu turun BAŞINDAKİ durum; harcama olursa `quotaNow` güncellenir. */
+    let quotaNow = await readQuota(quotaId, limits);
 
     /**
-     * ERKEN KAPI: kullanıcının aktif bir araması yokken hakkı bitmişse, bu
-     * mesaj ancak yeni bir arama başlatıyor olabilir. LLM'e hiç gitmeden
-     * reddediyoruz — biten kota için para harcamanın anlamı yok.
+     * ERKEN KAPI — hakkı bitmiş kullanıcı LLM'e hiç ulaşmaz.
+     *
+     * İki ayrı durumu birden kapatıyor:
+     *
+     *   plan === null      → aktif araması yok; bu mesaj ancak YENİ bir arama
+     *                        başlatıyor olabilir.
+     *   shownIds.length>0  → ürün listesini zaten gördü; işi bitti. Misafirin
+     *                        "listeyi görecek kadar" hakkını bitiren yer burası.
+     *
+     * Arada kalan durum bilerek AÇIK: hakkını harcayıp planı kurulmuş ama
+     * henüz ürün görmemiş kullanıcı soruları cevaplayıp listesini alabilmeli.
+     * Kapatılsaydı misafir ilk mesajından sonra kilitlenir ve karşılığında
+     * hiçbir şey görmezdi — hak, hiç kullanılmadan yanardı.
      */
-    if (!quota.allowed && state.plan === null) {
-      const { content, quickReplies } = quotaExhaustedMessage(quota.limit);
+    if (
+      isExhausted(quotaNow) &&
+      (state.plan === null || state.shownIds.length > 0)
+    ) {
+      const { content, quickReplies } = quotaExhaustedMessage(
+        tier,
+        quotaNow.limit,
+      );
 
       return NextResponse.json({
         sessionId: state.id,
         stage: stageFor(state),
         message: assistantMessage(content, { quickReplies }),
         quotaExhausted: true,
+        locked: true,
       } satisfies ChatResponseBody);
     }
 
@@ -363,14 +406,7 @@ export async function POST(request: Request): Promise<Response> {
     } else {
       // --- 3-4. Anla ------------------------------------------------------
       const asked = pendingQuestion(state);
-      const understanding = await understand(
-        message,
-        asked,
-        hadRecommendation,
-        apiKey,
-      );
-
-      apiKeyFailure = understanding.apiKeyFailure;
+      const understanding = await understand(message, asked, hadRecommendation);
 
       // --- 5. Alışveriş dışı niyetler --------------------------------------
       // Durum DEĞİŞTİRİLMEZ: konu dışı bir mesaj sohbetin ilerleyişini bozmamalı.
@@ -419,17 +455,15 @@ export async function POST(request: Request): Promise<Response> {
              * geçmişti; burada YENİ bir arama başlatmak istiyor. Hakkı yoksa
              * mevcut sohbeti bozmadan reddedilir.
              */
-            if (!quota.allowed) {
-              const { content, quickReplies } = quotaExhaustedMessage(quota.limit);
+            if (isExhausted(quotaNow)) {
+              const { content, quickReplies } = quotaExhaustedMessage(
+                tier,
+                quotaNow.limit,
+              );
               reply = assistantMessage(content, { quickReplies });
               quotaExhausted = true;
             } else {
-              const result = await buildCategoryPlan(
-                understanding.categoryLabel,
-                apiKey,
-              );
-
-              apiKeyFailure = apiKeyFailure ?? result.apiKeyFailure ?? null;
+              const result = await buildCategoryPlan(understanding.categoryLabel);
 
               if (result.disallowed) {
                 const { content, quickReplies } = disallowedMessage();
@@ -442,7 +476,7 @@ export async function POST(request: Request): Promise<Response> {
                  * ürün araması başladı. Reddedilen ya da üretilemeyen
                  * aramalar kullanıcının hakkını yemez.
                  */
-                if (newPlan && !apiKey) await consumeQuota(quotaId);
+                if (newPlan) quotaNow = await consumeQuota(quotaId, limits);
               }
             }
           }
@@ -464,22 +498,18 @@ export async function POST(request: Request): Promise<Response> {
            * neresinde olduğunu kaybetmez.
            */
           if (understanding.question) {
-            const { text, apiKeyFailure: answerKeyFailure } =
-              await answerProductQuestion(
-                understanding.question,
-                state.plan,
-                pendingQuestion(state),
-                apiKey,
-                /**
-                 * Ekrandaki liste soruya bağlam olarak gider. Bu olmadan
-                 * "bu 4'ünden hangisini önerirsin?" sorusuna cevap
-                 * verilemiyordu — model neyin arasından seçeceğini bilmiyordu.
-                 */
-                state.lastRecommendations ?? [],
-                state.preferences.priority ?? null,
-              );
-
-            apiKeyFailure = apiKeyFailure ?? answerKeyFailure;
+            const text = await answerProductQuestion(
+              understanding.question,
+              state.plan,
+              pendingQuestion(state),
+              /**
+               * Ekrandaki liste soruya bağlam olarak gider. Bu olmadan
+               * "bu 4'ünden hangisini önerirsin?" sorusuna cevap verilemiyordu
+               * — model neyin arasından seçeceğini bilmiyordu.
+               */
+              state.lastRecommendations ?? [],
+              state.preferences.priority ?? null,
+            );
 
             const { content, quickReplies } = answeredQuestionMessage(
               text,
@@ -637,10 +667,7 @@ export async function POST(request: Request): Promise<Response> {
             sellerCount: entry.product.sellerCount,
           })),
           ...countRange(state.requestedCount),
-          apiKey,
         });
-
-        apiKeyFailure = apiKeyFailure ?? selection.apiKeyFailure ?? null;
 
         console.info(
           `[select] ${selection.source} — ${list.eligible.length} adaydan ` +
@@ -730,13 +757,27 @@ export async function POST(request: Request): Promise<Response> {
       console.error("[api/chat] Oturum kaydedilemedi.", cause);
     }
 
+    /**
+     * Sıradaki mesaj kesin reddedilecek mi?
+     *
+     * Erken kapının şartıyla AYNI ifade — arayüz o kapıya çarpmadan önce
+     * yazma alanını kapatabilsin diye önceden söyleniyor. Kullanıcının mesajı
+     * yazıp gönderip "hakkın doldu" duvarına toslaması, baştan kapalı bir
+     * kutudan daha kötü bir deneyim.
+     *
+     * `quotaNow` bu turda harcama olduysa GÜNCEL değeri taşıyor: misafir tek
+     * hakkını bu turda kullandıysa kilit aynı yanıtta gider.
+     */
+    const locked =
+      isExhausted(quotaNow) && (state.plan === null || state.shownIds.length > 0);
+
     const body: ChatResponseBody = {
       sessionId: state.id,
       stage,
       message: reply,
       // Yalnızca sorun varsa alan doldurulur; arayüz buna göre uyarı gösterir.
-      ...(apiKeyFailure ? { apiKeyFailure } : {}),
       ...(quotaExhausted ? { quotaExhausted: true } : {}),
+      ...(locked ? { locked: true } : {}),
     };
 
     return NextResponse.json(body);

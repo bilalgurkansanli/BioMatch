@@ -1,6 +1,6 @@
-import { after } from "next/server";
-
 import type { CategoryPlan } from "@/lib/chat/plan";
+
+import { afterResponse } from "./after-response";
 
 import { CATALOG, type CatalogProduct } from "./catalog";
 import {
@@ -8,7 +8,15 @@ import {
   readSearchCache,
   writeSearchCache,
 } from "./cache";
+import { matchAkakceFilter, type FilterMatch } from "./akakce-filter";
+import { readProfile, writeProfile } from "./category-profile";
 import { buildSearchQuery, cacheKey } from "./query";
+import {
+  dominantCategorySlug,
+  fetchAkakceCategory,
+  fetchAkakceFilters,
+  generalizeSlug,
+} from "./scrapers/akakce";
 import { inferTags, matchesCategory } from "./scrapers/parse";
 import {
   activeScrapers,
@@ -241,6 +249,198 @@ function matchesPreferences(
 }
 
 // ---------------------------------------------------------------------------
+// Akakçe kategori yolu
+// ---------------------------------------------------------------------------
+
+interface CategoryRoute {
+  slug: string;
+  filter: FilterMatch | null;
+  /** Akakçe'ye URL'den geçirilecek fiyat bandı; yoksa null. */
+  priceBand: { from: number; to: number } | null;
+}
+
+/**
+ * Bütçeyi Akakçe'nin URL bandına çevirir.
+ *
+ * Neden değerli: banda girmeyen ürünler HİÇ ÇEKİLMİYOR. Eskiden 32 ürün
+ * geliyor, bütçe süzgeci çoğunu eliyor ve elde 3-4 aday kalıyordu; şimdi
+ * gelen 32 ürünün tamamı bütçe içinde.
+ *
+ * Bant, kendi bütçe tabanımızla aynı mantığı kullanıyor (hedef ±%20, küçük
+ * bütçelerde ±%30) — bkz. `budgetFloor`. Üst uca tolerans ekleniyor çünkü
+ * `matchesBudget` de ekliyor; URL daha darsa kendi süzgecimizden önce ürün
+ * kaybederdik.
+ *
+ * YUVARLAMA kasıtlı: bant önbellek anahtarına giriyor. Yuvarlanmasaydı
+ * "5000 TL" ile "5100 TL" diyen iki kullanıcı ayrı önbellek satırı üretir ve
+ * Firecrawl'a iki ayrı istek giderdi.
+ */
+const PRICE_BAND_ROUNDING = 100;
+
+function priceBandFor(
+  budgetMin: number | null | undefined,
+  budgetMax: number | null | undefined,
+): { from: number; to: number } | null {
+  if (typeof budgetMax !== "number" || budgetMax <= 0) return null;
+
+  const floor = typeof budgetMin === "number" ? budgetMin : budgetFloor(budgetMax);
+  if (floor === null) return null;
+
+  const round = (value: number, direction: "down" | "up") =>
+    direction === "down"
+      ? Math.max(0, Math.floor(value / PRICE_BAND_ROUNDING) * PRICE_BAND_ROUNDING)
+      : Math.ceil(value / PRICE_BAND_ROUNDING) * PRICE_BAND_ROUNDING;
+
+  const from = round(floor, "down");
+  const to = round(budgetMax * (1 + BUDGET_TOLERANCE), "up");
+
+  return to > from ? { from, to } : null;
+}
+
+/**
+ * Bu arama kategori sayfasından yapılabilir mi, yapılırsa hangi filtreyle?
+ *
+ * Kategori sayfası tercih ediliyor çünkü filtre orada Akakçe'nin KENDİ
+ * sınıflandırmasına dayanıyor: `/kulaklik/kulak-ici-kulaklik.html` isteyince
+ * kulak üstü ürün gelmesi mümkün değil (ölçüldü 2026-07-29: 32/32 doğru).
+ * Başlık okumaya dayalı her filtre bundan zayıf ve bu, "ofis klavyesi seçene
+ * oyuncu klavyesi gösterme" kuralının en sağlam katmanı.
+ *
+ * Slug yoksa `null` döner ve akış aramaya düşer — slug o aramanın sonucundan
+ * öğrenilir, yani ilk arama bedelini bir kez ödüyoruz.
+ */
+async function resolveRoute(
+  plan: CategoryPlan,
+  preferences: Record<string, string>,
+  budgetMin: number | null | undefined,
+  budgetMax: number | null | undefined,
+): Promise<CategoryRoute | null> {
+  const profile = await readProfile(plan.key);
+  if (!profile.akakceSlug) return null;
+
+  const slug = profile.akakceSlug;
+
+  /**
+   * Sözlük yoksa ya da bayatladıysa YENİLEME ARKA PLANA atılır; bu tur
+   * filtresiz devam eder.
+   *
+   * Turun İÇİNDE çekmek denendi ve yanlıştı: kategori sayfası soğukken ~10,6
+   * sn sürüyor, tur bütçesi ise 14 sn ve o bütçe zaten ürünleri çekmek için
+   * ayrılmış. Sonuç, sözlüğün her seferinde zaman aşımına uğrayıp sessizce boş
+   * dönmesiydi — yani filtre hiç devreye girmiyordu (gözlemlendi 2026-07-29).
+   *
+   * Arka plana alınca iş bir kez ve rahat bir süreyle yapılıyor, 30 gün
+   * yaşıyor. Bedeli yalnızca ilk aramanın filtresiz olması; ikinci aramadan
+   * itibaren filtre kesin çalışıyor.
+   */
+  /**
+   * BOŞ dizi de "yok" sayılır.
+   *
+   * Boş dizi truthy olduğu için `!profile.akakceFilters` onu yakalamıyordu:
+   * hatalı bir çekimden kalan `[]` kaydı "taze sözlük var" gibi görünüp
+   * yenilemeyi sonsuza dek engelliyordu. Filtre bir daha hiç devreye girmezdi
+   * ve tek belirtisi sessizlik olurdu (gözlemlendi 2026-07-29).
+   */
+  const groups = profile.akakceFilters?.length ? profile.akakceFilters : null;
+
+  if (!groups || profile.filtersStale) {
+    afterResponse(() => refreshFilters(plan.key, slug));
+  }
+
+  const filter = groups ? matchAkakceFilter(plan, preferences, groups) : null;
+
+  /**
+   * Nitelik filtresi VARSA fiyat bandı kullanılmaz — Akakçe ikisini birlikte
+   * kabul etmiyor (404). Seçim netse doğruluk lehine yapılıyor: yanlış SINIFTAN
+   * ürün göstermek, bütçe dışı ürün göstermekten daha kötü. Bütçe zaten kendi
+   * kodumuzda ayrıca süzülüyor, nitelik ise süzülemiyor.
+   */
+  return {
+    slug,
+    filter,
+    priceBand: filter ? null : priceBandFor(budgetMin, budgetMax),
+  };
+}
+
+/**
+ * Filtre sözlüğünü yanıt gönderildikten SONRA tazeler.
+ *
+ * Kendi zaman aşımını kullanır: kullanıcı beklemediği için acele etmesine
+ * gerek yok ve bu iş kategori başına 30 günde bir yapılıyor.
+ */
+async function refreshFilters(key: string, slug: string): Promise<void> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FILTER_FETCH_BUDGET_MS);
+
+  try {
+    const groups = await fetchAkakceFilters(slug, controller.signal);
+    if (groups.length === 0) return;
+
+    await writeProfile(key, { akakceFilters: groups, filtersFresh: true });
+    console.info(`[route] Filtre sözlüğü yenilendi: ${key} (${groups.length} grup)`);
+  } catch (cause) {
+    /**
+     * Başarısızlık SESSİZ GEÇMEZ ama akışı da bozmaz: sözlük yoksa filtre
+     * uygulanmıyor, yani en güçlü doğruluk katmanı kapalı kalıyor. Bunu ancak
+     * logda görebiliriz.
+     */
+    console.warn(
+      `[route] Filtre sözlüğü yenilenemedi (${key}).`,
+      cause instanceof Error ? cause.message : cause,
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Arka plan sözlük çekimine tanınan süre.
+ *
+ * Tur bütçesinden (14 sn) UZUN olması kasıtlı: kullanıcı beklemiyor ve soğuk
+ * kategori sayfası ölçülen en kötü durumda ~13 sn sürüyor.
+ */
+const FILTER_FETCH_BUDGET_MS = 25_000;
+
+/** Kategori sayfasını çeker; sonucu `searchAllMarketplaces` biçimine uydurur. */
+async function fetchCategoryRoute(
+  route: CategoryRoute,
+  signal: AbortSignal,
+  page: number,
+): Promise<
+  {
+    marketplace: Marketplace;
+    products: ScrapedProduct[];
+    durationMs: number;
+    error?: string;
+  }[]
+> {
+  const startedAt = Date.now();
+
+  try {
+    const products = await fetchAkakceCategory(
+      route.slug,
+      route.filter?.urlForm ?? null,
+      signal,
+      page,
+      route.priceBand,
+    );
+
+    return [
+      { marketplace: "AKAKCE", products, durationMs: Date.now() - startedAt },
+    ];
+  } catch (cause) {
+    return [
+      {
+        marketplace: "AKAKCE",
+        products: [],
+        durationMs: Date.now() - startedAt,
+        error: cause instanceof Error ? cause.message : String(cause),
+      },
+    ];
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Havuz oluşturma
 // ---------------------------------------------------------------------------
 
@@ -252,6 +452,8 @@ async function buildPool(
   preferences: Record<string, string>,
   searchDepth: number,
   budgetMs: number,
+  budgetMin: number | null | undefined,
+  budgetMax: number | null | undefined,
 ): Promise<
   Pick<ProductQueryResult, "products" | "source" | "failures" | "marketplaces">
 > {
@@ -305,25 +507,74 @@ async function buildPool(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), budgetMs);
 
+  /**
+   * Kategori yolu yalnızca Akakçe tek başınayken kullanılabilir: bu yol
+   * `searchAllMarketplaces`'i tamamen atlıyor, yani başka bir kaynak etkinken
+   * onu sessizce devre dışı bırakırdı.
+   */
+  const route = plainQuery
+    ? await resolveRoute(plan, preferences, budgetMin, budgetMax)
+    : null;
+
+  if (route) {
+    console.info(
+      `[route] Akakçe kategorisi "${route.slug}"` +
+        (route.filter
+          ? ` + filtre "${route.filter.urlForm}" (${route.filter.group}: ${route.filter.label})`
+          : route.priceBand
+            ? ` + fiyat ${route.priceBand.from}-${route.priceBand.to} TL`
+            : " (filtresiz)"),
+    );
+  }
+
   const products: CatalogProduct[] = [];
   const failures: ProductQueryResult["failures"] = [];
   let liveQueries = 0;
 
   try {
     for (const page of pages) {
-      const key = cacheKey(plan.key, searchQuery, page);
+      /**
+       * Anahtar rotayı DA içermeli: filtreli ve filtresiz sonuç kümeleri
+       * farklı. Aynı anahtarı paylaşsalardı "kulak içi" seçen kullanıcı,
+       * filtresiz turdan kalmış önbelleği okuyup kulak üstü ürün görürdü.
+       */
+      const key = cacheKey(
+        plan.key,
+        route
+          ? `cat:${route.slug}/${route.filter?.urlForm ?? ""}` +
+            (route.priceBand ? `/${route.priceBand.from}-${route.priceBand.to}` : "")
+          : searchQuery,
+        page,
+      );
 
-      const cached = readSearchCache(key);
+      const cached = await readSearchCache(key);
       if (cached) {
         products.push(...cached);
         continue;
       }
 
-      const results = await searchAllMarketplaces(
-        searchQuery,
-        controller.signal,
-        page,
-      );
+      let results = route
+        ? await fetchCategoryRoute(route, controller.signal, page)
+        : await searchAllMarketplaces(searchQuery, controller.signal, page);
+
+      /**
+       * Kategori yolu boş döndüyse ARAMAYA geri düşülür.
+       *
+       * Yol iki tahmine dayanıyor: slug'ın doğru olduğu (ürün URL'lerinden
+       * çıkarıldı, sonra genelleştirildi) ve o adresin var olduğu. İkisi de
+       * yanılabilir — genelleştirilmiş yol Akakçe'de bulunmayabilir ve 404
+       * döner. Yedek olmasaydı kullanıcı, var olmayan bir adres yüzünden "ürün
+       * bulunamadı" görürdü; hata bizim tahminimizde ama fatura onun.
+       *
+       * Yalnızca ilk sayfada denenir: sonraki sayfalar zaten ek derinlik,
+       * onlar için ikinci bir tur açmak bütçeyi yakar.
+       */
+      if (route && page === 1 && results.every((r) => r.products.length === 0)) {
+        console.warn(
+          `[route] Kategori yolu sonuç vermedi (${route.slug}), aramaya dönülüyor.`,
+        );
+        results = await searchAllMarketplaces(searchQuery, controller.signal, page);
+      }
 
       for (const result of results) {
         console.info(
@@ -341,6 +592,27 @@ async function buildPool(
       }
 
       const scrapedAll = results.flatMap((result) => result.products);
+
+      /**
+       * Kategori yolunu ÖĞREN: arama sonucundaki ürün URL'lerinin ilk parçası
+       * Akakçe'nin kategori yolu ("/klavye/en-ucuz-...").
+       *
+       * Fazladan istek yok — zaten yaptığımız aramanın çıktısından okunuyor.
+       * Bir sonraki arama artık kategori sayfasına gidebilir ve filtre
+       * uygulayabilir.
+       */
+      if (!route && scrapedAll.length > 0) {
+        const dominant = dominantCategorySlug(scrapedAll);
+
+        if (dominant) {
+          const slug = generalizeSlug(dominant, plan.searchTerm);
+          console.info(
+            `[route] Kategori yolu öğrenildi: ${plan.key} -> ${slug}` +
+              (slug === dominant ? "" : ` (çoğunluk "${dominant}" genelleştirildi)`),
+          );
+          afterResponse(() => writeProfile(plan.key, { akakceSlug: slug }));
+        }
+      }
 
       // Arama motoru alakasız ürün getirebilir (mouse pad, kılıf, çanta).
       const strict = scrapedAll.filter((scraped) =>
@@ -393,7 +665,7 @@ async function buildPool(
       writeSearchCache(key, fresh);
 
       // Kalıcı kayıt yanıtı bekletmemeli; yanıt gönderildikten sonra çalışır.
-      after(() => persistToProductCache(fresh));
+      afterResponse(() => persistToProductCache(fresh));
     }
   } catch (cause) {
     console.error("[scrape] Beklenmeyen hata.", cause);
@@ -440,6 +712,8 @@ export async function fetchProducts(
     preferences,
     query.searchDepth ?? 0,
     query.budgetMs ?? SCRAPE_BUDGET_MS,
+    query.budgetMin,
+    query.budgetMax,
   );
 
   const available = pool.products.filter((product) => product.inStock);

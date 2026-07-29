@@ -89,6 +89,245 @@ function searchUrl(query: string, page: number): string {
 }
 
 // ---------------------------------------------------------------------------
+// Kategori ve filtre URL'leri
+// ---------------------------------------------------------------------------
+
+/**
+ * Akakçe'nin kategori sayfası ve filtre yolları — ölçülen davranış (2026-07-29):
+ *
+ *   /kulaklik.html                          kategori, 32 ürün
+ *   /kulaklik/kulak-ici-kulaklik.html       nitelik filtresi, 32 ürün, 0 kulak üstü
+ *   /kulaklik.html/0-3000tl                 fiyat filtresi, hepsi <= 2999 TL
+ *   /kulaklik/kulak-ici-kulaklik.html/0-3000tl   -> 404, İKİSİ BİRLEŞMİYOR
+ *
+ * Bu yüzden nitelik filtresi URL'den, fiyat filtresi kendi kodumuzdan
+ * uygulanıyor. Zaten doğru bölünme: bizim bütçemiz bir TAVAN değil hedef bandı
+ * (4.000–6.000 gibi) ve `0-3000tl` bunu ifade edemez.
+ */
+export function categoryUrl(
+  slug: string,
+  filterUrlForm: string | null,
+  page: number,
+  priceBand: { from: number; to: number } | null = null,
+): string {
+  const path = filterUrlForm ? `${slug}/${filterUrlForm}.html` : `${slug}.html`;
+
+  /**
+   * Fiyat bandı YALNIZCA nitelik filtresi yokken eklenir — ikisi birleşmiyor
+   * (`/a/b.html/0-3000tl` -> 404, ölçüldü). Çağıran taraf zaten bu kuralı
+   * uyguluyor; buradaki kontrol yanlış bir çağrının sessizce 404 üretmesini
+   * engelliyor.
+   *
+   * Biçim `{alt}-{üst}tl` ve keyfi bant kabul ediyor: `/kulaklik.html/2000-6000tl`
+   * -> 32 ürün, 2014–5999 TL (ölçüldü 2026-07-29).
+   */
+  const band = !filterUrlForm && priceBand ? `/${priceBand.from}-${priceBand.to}tl` : "";
+
+  const url = `${BASE}/${path}${band}`;
+  return page > 1 ? `${url}?p=${page}` : url;
+}
+
+/**
+ * Ürün URL'inden kategori yolunu okur: "/klavye/en-ucuz-...,123.html" -> "klavye"
+ *
+ * Kategori keşfinin FAZLADAN İSTEK GEREKTİRMEMESİNİN sebebi bu: slug zaten
+ * yaptığımız arama sonucunun içinde geliyor.
+ */
+export function categorySlugOf(productUrl: string): string | null {
+  const match = /^\/?([a-z0-9-]+)\//i.exec(productUrl);
+  if (!match) return null;
+
+  const slug = match[1].toLowerCase();
+  // "en-ucuz-..." bir ürün yolu, kategori değil.
+  return slug.startsWith("en-ucuz") ? null : slug;
+}
+
+/**
+ * Bir ürün kümesinin EN SIK geçen kategori yolunu döndürür.
+ *
+ * Çoğunluk aranıyor çünkü arama sonucu karışık gelir: "klavye" araması hem
+ * `/klavye/` hem `/klavye-mouse-seti/` ürünleri getiriyor (ölçüldü). Azınlıkta
+ * kalan yol seçilseydi kullanıcı klavye ararken set sayfasına düşerdi.
+ */
+/** Türkçe terimi Akakçe yol biçimine çevirir: "kulaklık" -> "kulaklik". */
+export function slugify(term: string): string {
+  return term
+    .toLocaleLowerCase("tr-TR")
+    .replaceAll("ı", "i")
+    .replaceAll("ğ", "g")
+    .replaceAll("ü", "u")
+    .replaceAll("ş", "s")
+    .replaceAll("ö", "o")
+    .replaceAll("ç", "c")
+    .replaceAll(/[^a-z0-9]+/g, "-")
+    .replaceAll(/^-+|-+$/g, "");
+}
+
+/**
+ * Öğrenilen yolu KULLANICININ SORDUĞU genellikte tutar.
+ *
+ * Gözlemlenen sorun: "kulaklık" araması ağırlıkla `/bluetooth-kulaklik/`
+ * ürünleri döndürüyor (piyasada onlar baskın). Çoğunluk kuralı bu yolu seçince
+ * kullanıcı "kulaklık" derken sessizce yalnızca Bluetooth modelleri görüyordu —
+ * kablolu olanlar hiç listeye girmiyordu.
+ *
+ * Sessiz daraltma, yanlış ürün göstermek kadar kötü: kullanıcı eksik bir
+ * listeye bakıp "en uygunu buymuş" diye karar veriyor. Bu yüzden yol,
+ * kullanıcının terimiyle biten bir NİTELEYİCİ taşıyorsa niteleyici atılır ve
+ * genel kategoriye çıkılır.
+ *
+ * Genel yol Akakçe'de yoksa çekim boş döner ve akış aramaya geri düşer
+ * (bkz. lib/products/fetch.ts) — yani yanlış tahminin bedeli bir tur, sessiz
+ * bir eksiklik değil.
+ */
+export function generalizeSlug(slug: string, searchTerm: string): string {
+  const general = slugify(searchTerm);
+  if (!general || slug === general) return slug;
+
+  return slug.endsWith(`-${general}`) ? general : slug;
+}
+
+export function dominantCategorySlug(
+  products: { productUrl: string }[],
+): string | null {
+  const counts = new Map<string, number>();
+
+  for (const product of products) {
+    let path = product.productUrl;
+    try {
+      path = new URL(product.productUrl, BASE).pathname;
+    } catch {
+      /* göreli yol; olduğu gibi kullan */
+    }
+
+    const slug = categorySlugOf(path);
+    if (slug) counts.set(slug, (counts.get(slug) ?? 0) + 1);
+  }
+
+  let best: string | null = null;
+  let bestCount = 0;
+  for (const [slug, count] of counts) {
+    if (count > bestCount) {
+      best = slug;
+      bestCount = count;
+    }
+  }
+
+  return best;
+}
+
+/** Akakçe'nin bir kategori için sunduğu filtre grubu. */
+export interface AkakceFilterGroup {
+  /** Grubun Türkçe adı: "Türü", "Bağlantı Türü", "Özellikler". */
+  group: string;
+  options: { label: string; urlForm: string }[];
+}
+
+/**
+ * Kategori sayfasından filtre sözlüğünü çıkarır.
+ *
+ * `urlForm` alanı BOŞ OLAN seçenekler atılır. Akakçe bazı filtreleri yalnızca
+ * arayüzde uyguluyor (Aktif Gürültü Önleme, Ürün Puanı, bazı renkler) ve
+ * onların URL karşılığı yok — listeye alınsalardı var olmayan bir adrese
+ * gidip 404 alırdık.
+ */
+export function extractFilterGroups(html: string): AkakceFilterGroup[] {
+  const $ = cheerio.load(html);
+
+  for (const element of $("astro-island[props]").toArray()) {
+    const raw = $(element).attr("props");
+    if (!raw) continue;
+
+    let decoded: unknown;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        continue;
+      }
+      decoded = decodeFields(parsed as Record<string, unknown>);
+    } catch {
+      continue;
+    }
+
+    const groups = findFilterGroups(decoded);
+    if (groups && groups.length > 0) return groups;
+  }
+
+  return [];
+}
+
+/**
+ * `filterGroups` alanını ADIYLA arar.
+ *
+ * Ürün listesi ŞEKİLLE aranıyor (bkz. `isListing`) çünkü orada alan yolu
+ * sayfadan sayfaya değişiyor. Burada tersi geçerli: alan adı sabit
+ * (`filterGroups`, doğrulandı 2026-07-29) ama ŞEKLİ ayırt edici değil —
+ * `{ name, filters }` kalıbı sayfada başka yerlerde de geçiyor ve şekil
+ * eşlemesi yanlış diziyi bulup boş sözlük döndürüyordu.
+ *
+ * Derinlik sınırı geniş: kategori sayfasında yol
+ * `initialData.components[].data[]...filterGroups` şeklinde ve uzun.
+ */
+const MAX_FILTER_DEPTH = 14;
+
+function findFilterGroups(node: unknown, depth = 0): AkakceFilterGroup[] | null {
+  if (depth > MAX_FILTER_DEPTH || node === null || typeof node !== "object") {
+    return null;
+  }
+
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const found = findFilterGroups(item, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+    if (key === "filterGroups" && Array.isArray(value)) {
+      const groups = value
+        .map(toFilterGroup)
+        .filter((group): group is AkakceFilterGroup => group !== null);
+
+      // Yalnızca URL karşılığı OLAN seçenekler işimize yarıyor.
+      const usable = groups.filter((group) => group.options.length > 0);
+      if (usable.length > 0) return usable;
+    }
+
+    const found = findFilterGroups(value, depth + 1);
+    if (found) return found;
+  }
+
+  return null;
+}
+
+function toFilterGroup(value: unknown): AkakceFilterGroup | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+
+  const record = value as Record<string, unknown>;
+  const group = record.name;
+  const filters = record.filters;
+
+  if (typeof group !== "string" || !Array.isArray(filters)) return null;
+
+  const options: AkakceFilterGroup["options"] = [];
+
+  for (const entry of filters) {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) continue;
+
+    const option = entry as Record<string, unknown>;
+    const label = option.name;
+    const urlForm = option.urlForm;
+
+    if (typeof label === "string" && typeof urlForm === "string" && urlForm) {
+      options.push({ label, urlForm });
+    }
+  }
+
+  return { group, options };
+}
+
+// ---------------------------------------------------------------------------
 // Astro island çözümleme
 // ---------------------------------------------------------------------------
 
@@ -299,6 +538,58 @@ export const akakceScraper: MarketplaceScraper = {
     return parseAkakceHtml(await fetchWithRetry(url, signal));
   },
 };
+
+/**
+ * Akakçe'nin KATEGORİ sayfasından ürün çeker.
+ *
+ * Aramadan farkı ve varlık sebebi: `filterUrlForm` verildiğinde ürünler
+ * Akakçe'nin kendi sınıflandırmasına göre önceden süzülmüş gelir. "Kulak içi"
+ * seçen kullanıcıya kulak üstü kulaklık göstermek bu yolda İMKÂNSIZ — başlık
+ * okumaya, anahtar kelimeye ya da modelin dikkatine bağlı değil (ölçüldü
+ * 2026-07-29: 32 üründen 0 tanesi kulak üstü).
+ */
+export async function fetchAkakceCategory(
+  slug: string,
+  filterUrlForm: string | null,
+  signal: AbortSignal,
+  page: number,
+  priceBand: { from: number; to: number } | null = null,
+): Promise<ScrapedProduct[]> {
+  const url = categoryUrl(slug, filterUrlForm, page, priceBand);
+
+  if (!(await isAllowedByRobots(url))) {
+    throw new ScrapeError(`robots.txt bu yolu yasaklıyor: ${url}`);
+  }
+
+  return parseAkakceHtml(await fetchWithRetry(url, signal));
+}
+
+/** Kategori sayfasının filtre sözlüğünü okur. */
+export async function fetchAkakceFilters(
+  slug: string,
+  signal: AbortSignal,
+): Promise<AkakceFilterGroup[]> {
+  const url = categoryUrl(slug, null, 1);
+
+  /**
+   * Sessiz boş dönüş YOK. Bu fonksiyon bir kez sessizce `[]` döndürdüğünde
+   * sistem "bu kategoride filtre yok" sanıp filtresiz çalışmaya devam ediyor —
+   * yani en güçlü doğruluk katmanı hiç fark edilmeden kapanıyor. Sebebi
+   * loglanmazsa bunu ancak yanlış ürün önerildiğinde anlarız.
+   */
+  if (!(await isAllowedByRobots(url))) {
+    console.warn(`[akakce] robots.txt filtre sayfasını engelliyor: ${url}`);
+    return [];
+  }
+
+  const groups = extractFilterGroups(await fetchWithRetry(url, signal));
+
+  if (groups.length === 0) {
+    console.warn(`[akakce] Filtre sözlüğü boş çıktı: ${url}`);
+  }
+
+  return groups;
+}
 
 /**
  * Sayfayı çeker, geçici bir arıza olursa bir kez daha dener.

@@ -2,11 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 
-import {
-  classifyApiKeyFailure,
-  describeApiError,
-  type ApiKeyFailure,
-} from "./api-key";
+import { cachedSystem, describeApiError } from "./llm-error";
 import { hasForeignLetters, sanitizeModelText } from "./safety";
 
 /**
@@ -49,10 +45,16 @@ const MODEL = "claude-haiku-4-5";
  *
  * Akakçe bir sayfada ~24-32 ürün veriyor; derinleştirme ile bu 90'a çıkabilir.
  * Hepsini göndermek hem jeton hem gecikme demek, üstelik skorun en alt
- * sıralarındaki ürünler zaten seçilmeyecek. 40, iki sayfalık havuzun anlamlı
- * kısmını kapsar.
+ * sıralarındaki ürünler zaten seçilmeyecek.
+ *
+ * 40'tan 24'e İNDİRİLDİ. Sebep havuzun kalitesinin değişmesi: aramalar artık
+ * Akakçe'nin kategori sayfasından ve kullanıcının seçimine göre filtrelenmiş
+ * geliyor (bkz. lib/products/fetch.ts, `resolveRoute`). Eskiden liste ham
+ * arama sonucuydu ve alakasızları elemek için geniş bir pencere gerekiyordu;
+ * şimdi ilk 24 aday zaten doğru sınıftan. Kazanç her tavsiye turunda ~600
+ * jeton.
  */
-const MAX_CANDIDATES = 40;
+const MAX_CANDIDATES = 24;
 
 /** Gerekçe metninin üst sınırı — ürün kartına tek satır sığıyor. */
 const MAX_REASON_LENGTH = 130;
@@ -91,8 +93,6 @@ export interface SelectionInput {
    */
   min: number;
   max: number;
-  /** Kullanıcının kendi anahtarı; yoksa sunucu anahtarı kullanılır. */
-  apiKey: string | null;
 }
 
 export interface SelectionResult {
@@ -102,7 +102,6 @@ export interface SelectionResult {
   reasons: Record<string, string>;
   /** Seçim gerçekten modelden mi geldi, yoksa skor sırasına mı düşüldü. */
   source: "llm" | "score";
-  apiKeyFailure?: ApiKeyFailure;
 }
 
 // ---------------------------------------------------------------------------
@@ -239,13 +238,11 @@ function renderBudget(min: number | null, max: number | null): string {
 function fallback(
   candidates: SelectionCandidate[],
   max: number,
-  apiKeyFailure?: ApiKeyFailure,
 ): SelectionResult {
   return {
     ids: candidates.slice(0, max).map((candidate) => candidate.id),
     reasons: {},
     source: "score",
-    ...(apiKeyFailure ? { apiKeyFailure } : {}),
   };
 }
 
@@ -277,7 +274,7 @@ export async function selectProducts(
     return fallback(candidates, input.max);
   }
 
-  if (!input.apiKey && !process.env.ANTHROPIC_API_KEY) {
+  if (!process.env.ANTHROPIC_API_KEY) {
     return fallback(candidates, input.max);
   }
 
@@ -287,13 +284,13 @@ export async function selectProducts(
       : "- (belirtilmedi)";
 
   try {
-    const client = new Anthropic(input.apiKey ? { apiKey: input.apiKey } : undefined);
+    const client = new Anthropic();
 
     const response = await client.messages.parse({
       model: MODEL,
       output_config: { format: zodOutputFormat(SelectionSchema) },
       max_tokens: 2048,
-      system: SELECTION_PROMPT,
+      system: cachedSystem(SELECTION_PROMPT),
       messages: [
         {
           role: "user",
@@ -377,15 +374,11 @@ export async function selectProducts(
 
     return { ids, reasons, source: "llm" };
   } catch (cause) {
-    // Ham hata nesnesi loglanmaz — kullanıcının anahtarını taşıyor olabilir.
+    // Ham hata nesnesi loglanmaz — sunucunun anahtarını taşıyor olabilir.
     console.warn(
       `[select] Seçim başarısız, skor sırasına düşülüyor. ${describeApiError(cause)}`,
     );
 
-    return fallback(
-      candidates,
-      input.max,
-      input.apiKey ? (classifyApiKeyFailure(cause) ?? undefined) : undefined,
-    );
+    return fallback(candidates, input.max);
   }
 }
