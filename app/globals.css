@@ -1,6 +1,13 @@
 @import "tailwindcss";
 
 /*
+ * `animate-in`, `fade-in`, `zoom-in-*`, `slide-in-from-*` yardımcıları.
+ * Tailwind 4 karşılığı bu paket (v3'teki `tailwindcss-animate` değil).
+ * Kullanan: components/ui/ai-chat-input.tsx
+ */
+@import "tw-animate-css";
+
+/*
  * `dark:` varyantı işletim sistemi tercihini DEĞİL, seçilen temayı izler.
  *
  * Bu satır olmadan Tailwind'in varsayılanı `prefers-color-scheme` kalıyor ve
@@ -124,37 +131,173 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/*
+ * ---------------------------------------------------------------------------
+ * Tıklanabilir öğelerde el imleci
+ * ---------------------------------------------------------------------------
+ * Tailwind v4'ün preflight'ı `button` için `cursor: default` yazıyor — v3'ten
+ * gelen BİLİNÇLİ bir değişiklik, tarayıcı varsayılanını taklit ediyor. Sonuç:
+ * bu projedeki her düğmenin üstünde ok imleci kalıyordu (ölçüldü: başlık,
+ * kenar çubuğu, hızlı yanıtlar, tema anahtarı — hepsi `default`).
+ *
+ * Özel bir imleç GÖRSELİ kullanılmıyor: `pointer`, işletim sisteminin kendi el
+ * işaretçisini çiziyor. Kullanıcının beklediği imleç zaten bu ve `url(...)`
+ * ile verilen bir PNG yüksek DPI ekranlarda bulanıklaşır, sistem temasına ve
+ * erişilebilirlik ayarlarına (büyük imleç, yüksek kontrast) uymaz.
+ *
+ * `@layer base` İÇİNDE: Tailwind'in yardımcı sınıfları `utilities` katmanında
+ * ve katman sırası gereği bu kuralı her zaman geçer. Katmansız yazılsaydı
+ * `cursor-*` yardımcıları etkisiz kalırdı — kurallar katmanlıları yener.
+ *
+ * `:not(:disabled)`: kapalı düğmeler hariç. Onlarda `disabled:cursor-not-allowed`
+ * kullanılıyor (bkz. ChatInput.tsx, ChatContainer.tsx) ve kapalı bir düğmeye el
+ * imleci vermek tıklanabilir olduğunu söylemek olurdu.
+ */
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  select:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+}
+
 /* Sohbet akışında kullanılacak ince kaydırma çubuğu. */
 @supports (scrollbar-width: thin) {
   .scrollbar-thin {
     scrollbar-width: thin;
     scrollbar-color: var(--border) transparent;
   }
+}
 
-  /*
-    Kenar çubuğu genişliği — masaüstü.
+/*
+ * DİKKAT — buradan aşağısı `@supports` bloğunun DIŞINDA olmalı.
+ *
+ * Aşağıdaki kurallar bir dönem yanlışlıkla o bloğun içine yazılmıştı ve hiçbiri
+ * tarayıcıya ulaşmıyordu. Teşhisi zor bir hataydı: seçici DOM'da eşleşiyor,
+ * kural stil sayfasında hiç yok. Kenar çubuğunun daraltma genişliğinin
+ * çalışmaması da bunun sonucuydu.
+ *
+ * Kaydırma çubuğu desteğiyle hiçbir ilgileri yok; oraya düşmelerinin tek
+ * sebebi `.scrollbar-thin`in yanına eklenmiş olmalarıydı.
+ */
 
-    Neden yardımcı sınıf DEĞİL: `w-72` ile `md:w-16` birlikte kullanıldığında
-    ikisi de `width` yazıyor, ikisi de tek sınıflık seçici ve medya sorgusu
-    özgüllük eklemiyor. Sonuç sıralamaya kalıyordu ve sınıf DOM'da göründüğü
-    hâlde hiçbir etkisi olmuyordu — teşhisi en zor hata türü (gözlemlendi
-    2026-07-29).
+/*
+ * Kenar çubuğu genişliği.
+ *
+ * Neden yardımcı sınıf DEĞİL: `w-72` ile `md:w-16` birlikte kullanıldığında
+ * ikisi de `width` yazıyor, ikisi de tek sınıflık seçici ve medya sorgusu
+ * özgüllük eklemiyor. Sonuç sıralamaya kalıyordu ve sınıf DOM'da göründüğü
+ * hâlde hiçbir etkisi olmuyordu — teşhisi en zor hata türü (gözlemlendi
+ * 2026-07-29).
+ *
+ * Öznitelik seçicisi sınıftan daha özgül olduğu için bu kural her durumda
+ * kazanıyor. Geçiş de burada tanımlı, böylece daraltma animasyonu sınıf
+ * değişiminden bağımsız çalışıyor.
+ */
 
-    Öznitelik seçicisi sınıftan daha özgül olduğu için bu kural her durumda
-    kazanıyor. Geçiş de burada tanımlı, böylece daraltma animasyonu sınıf
-    değişiminden bağımsız çalışıyor.
-  */
-  /* Mobil: çubuk çekmece olarak açılıyor, daima geniş. */
-  aside[data-sidebar] {
-    width: 18rem;
-    transition: width 300ms ease-out;
+/* Mobil: çubuk çekmece olarak açılıyor, daima geniş. */
+aside[data-sidebar] {
+  width: 18rem;
+  transition: width 300ms ease-out;
+}
+
+/* Masaüstü: daraltma yalnızca burada anlamlı. */
+@media (min-width: 768px) {
+  aside[data-sidebar="collapsed"] {
+    width: 4rem;
   }
+}
 
-  /* Masaüstü: daraltma yalnızca burada anlamlı. */
-  @media (min-width: 768px) {
-    aside[data-sidebar="collapsed"] {
-      width: 4rem;
-    }
+/*
+ * ---------------------------------------------------------------------------
+ * Yeni sohbet ekranının arka ışığı
+ * ---------------------------------------------------------------------------
+ * Selamın ve yazma alanının arkasında duran yumuşak marka rengi hâlesi
+ * (bkz. ChatContainer, açılış düzeni). Sohbet başladığı anda çizilmiyor:
+ * bir karşılama jesti, okuma zeminine dönüşmesi istenmiyor.
+ *
+ * NEDEN BURADA, bileşende değil: renk `--brand`'den geliyor ve marka rengi iki
+ * temada AYNI DEĞİL (koyuda canlı yeşim, açıkta koyulaştırılmış). Hâle bileşene
+ * sabit renkle yazılsaydı iki temadan birinde yanlış olurdu.
+ *
+ * YOĞUNLUK İKİ TEMADA FARKLI ve bu şart. Koyu zeminde %20'lik yeşim hoş bir
+ * ışık; aynı oran açık temada sıcak kum zeminin üstünde yeşile çalan kirli bir
+ * leke bırakıyor. Açıkta yarıya indiriliyor.
+ *
+ * `color-mix` kullanılıyor çünkü `--brand` düz bir hex ve gradyan durakları
+ * saydamlık istiyor; `rgba()` için rengi üç bileşene bölüp ayrıca saklamak
+ * gerekirdi — o da paletin tek kaynak olma kuralını bozardı.
+ */
+/*
+ * Hâlenin rengi TEK bir değişkenden geliyor. Gradyan tanımları (duraklar,
+ * yoğunluklar, konumlar) yalnızca bir kez yazılıyor; geçici sohbet kipi sadece
+ * bu değişkeni değiştiriyor. Gradyanlar iki kez yazılsaydı yoğunluk ayarı
+ * birinde değişip diğerinde kalır, iki kip sessizce ayrışırdı.
+ *
+ * `@property` ile KAYITLI: kayıtsız bir özel değişken geçiş (transition)
+ * yapamaz — tarayıcı onu renk değil, düz metin olarak görür. Kayıtlı olunca
+ * yeşimden maviye yumuşak bir geçişle dönüyor, düğmeye basıldığında renk
+ * çat diye atlamıyor.
+ */
+@property --glow {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: #2dd4a7;
+}
+
+.hero-glow {
+  --glow: var(--brand);
+  pointer-events: none;
+  transition: --glow 300ms ease-out;
+  background:
+    radial-gradient(
+      55% 45% at 50% 48%,
+      color-mix(in oklab, var(--glow) 20%, transparent) 0%,
+      transparent 72%
+    ),
+    radial-gradient(
+      85% 65% at 50% 56%,
+      color-mix(in oklab, var(--glow) 9%, transparent) 0%,
+      transparent 78%
+    );
+}
+
+[data-theme="light"] .hero-glow {
+  background:
+    radial-gradient(
+      55% 45% at 50% 48%,
+      color-mix(in oklab, var(--glow) 10%, transparent) 0%,
+      transparent 72%
+    ),
+    radial-gradient(
+      85% 65% at 50% 56%,
+      color-mix(in oklab, var(--glow) 5%, transparent) 0%,
+      transparent 78%
+    );
+}
+
+/*
+ * GEÇİCİ SOHBET — hâle markanın yeşiminden maviye döner.
+ *
+ * Mavi bir tema jetonu DEĞİL ve olmamalı: burada anlatılan şey marka değil,
+ * geçici bir KİP. Jetona bağlansaydı palet değiştiğinde kip göstergesi de
+ * sessizce değişirdi.
+ *
+ * Ton iki temada farklı, hâlenin kendisiyle aynı sebeple: koyu zeminde canlı
+ * mavi okunuyor, açık kum zeminde aynı ton soluk ve morumsu kalıyordu.
+ */
+.hero-glow[data-temporary="true"] {
+  --glow: #3b82f6;
+}
+
+[data-theme="light"] .hero-glow[data-temporary="true"] {
+  --glow: #1d4ed8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-glow {
+    transition: none;
   }
 }
 

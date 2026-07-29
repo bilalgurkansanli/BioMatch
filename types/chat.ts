@@ -159,4 +159,19 @@ export interface ChatResponseBody {
    * yalnızca 200 dönen bir "hakkın doldu" mesajı getirir.
    */
   locked?: boolean;
+  /**
+   * Sohbetin başlığı — konuşulan ürün kategorisinin okunur adı ("oyuncu
+   * mouse"). Başlıkta ortada gösterilir.
+   *
+   * KATEGORİ PLANINDAN gelir (bkz. lib/chat/plan.ts, `CategoryPlan.label`),
+   * kullanıcının ilk mesajından değil. Ham mesaj başlık olarak kullanılsaydı
+   * "acaba 1500 tl altı bi mouse önerir misin" gibi bir cümle olduğu gibi
+   * tepeye yazılırdı; asistanın o cümleden ÇIKARDIĞI ürün ise tam olarak
+   * aranan şey.
+   *
+   * Plan yoksa alan HİÇ GÖNDERİLMEZ ve arayüz başlığı çizmez. Kullanıcı
+   * ürünle ilgisiz bir şey yazdığında (`stage` hâlâ `PRODUCT_TYPE`) kategori
+   * belirlenmemiş demektir; oraya bir şey yazmak uydurmak olurdu.
+   */
+  title?: string;
 }

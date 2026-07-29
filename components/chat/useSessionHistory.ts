@@ -88,6 +88,14 @@ async function fetchSummaries(ids: string[]): Promise<SessionSummary[] | null> {
 
 export function useSessionHistory(isSignedIn: boolean) {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  /**
+   * Geçmiş OKUNAMADI mı?
+   *
+   * "Hiç sohbetin yok" ile "sohbetlerin okunamadı" ayrı şeyler ve ayrı
+   * görünmeliler. İkisi aynı boş listeye düştüğü için bir şema uyumsuzluğu
+   * VERİ KAYBI sanıldı (2026-07-29) — oysa 17 sohbet yerinde duruyordu.
+   */
+  const [failed, setFailed] = useState(false);
 
   /**
    * İlk yükleme.
@@ -102,7 +110,10 @@ export function useSessionHistory(isSignedIn: boolean) {
     let cancelled = false;
 
     void fetchSummaries(readIds()).then((result) => {
-      if (!cancelled && result) setSessions(result);
+      if (cancelled) return;
+
+      setFailed(result === null);
+      if (result) setSessions(result);
     });
 
     return () => {
@@ -115,6 +126,8 @@ export function useSessionHistory(isSignedIn: boolean) {
     if (!isSignedIn) return;
 
     const result = await fetchSummaries(readIds());
+
+    setFailed(result === null);
     if (result) setSessions(result);
   }, [isSignedIn]);
 
@@ -126,5 +139,5 @@ export function useSessionHistory(isSignedIn: boolean) {
     writeIds([id, ...ids.filter((existing) => existing !== id)]);
   }, []);
 
-  return { sessions, refresh, remember };
+  return { sessions, refresh, remember, failed };
 }

@@ -39,12 +39,32 @@ export interface SessionSummary {
   title: string;
   /** ISO 8601 — listede sıralama ve "3 gün önce" gibi metinler için. */
   updatedAt: string;
+  /** Listenin başına sabitlenmiş mi? */
+  isPinned: boolean;
+  /**
+   * Şu an paylaşıma açık mı?
+   *
+   * ANAHTARIN KENDİSİ DEĞİL, yalnızca varlığı taşınıyor. Menü "Paylaş" mı
+   * yoksa "Paylaşımı kaldır" mı göstereceğini bilmek için bu kadarına
+   * ihtiyaç duyuyor; anahtarı listeye koymak, her geçmiş isteğinde bütün
+   * paylaşım bağlantılarını tarayıcıya göndermek olurdu.
+   */
+  isShared: boolean;
 }
 
 /** Bir oturumun yeniden açılması için gereken her şey. */
 export interface SessionTranscript {
   stage: ConversationStage;
   messages: ChatMessage[];
+  /**
+   * Sohbetin başlığı — kategori planının okunur adı.
+   *
+   * `SessionSummary.title` ile AYNI ŞEY DEĞİL: orası kenar çubuğu için
+   * kullanıcının ilk mesajından kırpılıyor (bkz. `deriveTitle`), burası ise
+   * asistanın o mesajdan çıkardığı ürün kategorisi. Kategori belirlenmemişse
+   * yok.
+   */
+  title?: string;
 }
 
 export interface ChatStore {
@@ -67,6 +87,45 @@ export interface ChatStore {
   summaries(ids: string[]): Promise<SessionSummary[]>;
   /** Oturumun mesaj dökümü; bulunamazsa null. */
   transcript(sessionId: string): Promise<SessionTranscript | null>;
+
+  /**
+   * Başlığı elle değiştirir.
+   *
+   * `title` kolonu ilk mesajdan türetilen başlıkla AYNI yere yazar
+   * (bkz. `deriveTitle`). Ayrı bir "kullanıcı başlığı" kolonu açılmadı:
+   * kullanıcı bir kez ad verdiyse artık başlık odur ve otomatik türetme
+   * zaten yalnızca alan boşken çalışıyor.
+   */
+  rename(sessionId: string, title: string): Promise<boolean>;
+  /** Listenin başına sabitler / sabitlemeyi kaldırır. */
+  setPinned(sessionId: string, isPinned: boolean): Promise<boolean>;
+  /** Oturumu ve mesajlarını kalıcı olarak siler. */
+  remove(sessionId: string): Promise<boolean>;
+
+  /**
+   * Paylaşım bağlantısı üretir; zaten varsa MEVCUDUNU döndürür.
+   *
+   * Her çağrıda yeni anahtar üretilseydi, kullanıcı "Paylaş"a ikinci kez
+   * basınca daha önce gönderdiği bağlantı sessizce ölürdü.
+   */
+  share(sessionId: string): Promise<string | null>;
+  /** Paylaşımı geri alır; bağlantı ölür, sohbet durur. */
+  unshare(sessionId: string): Promise<boolean>;
+  /**
+   * Paylaşım anahtarıyla salt okunur döküm.
+   *
+   * `transcript`ten AYRI: orası oturum kimliğiyle çalışıyor ve hesaba bağlı
+   * sohbetlerde sahiplik arıyor. Burada sahiplik ARANMAZ — anlamı zaten
+   * "sahibi bunu herkese açtı". Anahtarın kendisi tek yetkilendirme.
+   */
+  transcriptByShareToken(token: string): Promise<SharedTranscript | null>;
+}
+
+/** Paylaşılan sohbetin herkese açık hâli. */
+export interface SharedTranscript {
+  title: string;
+  messages: ChatMessage[];
+  updatedAt: string;
 }
 
 /** Yeni oturum için boş başlangıç durumu. */
@@ -120,6 +179,15 @@ interface StoredPreferences {
    * Burada saklanmazsa sayfa yenilendiğinde soru cevapsız kalır.
    */
   lastRecommendations: ShownProduct[];
+  /**
+   * Bekleyen sorunun üst üste kaç turdur cevapsız kaldığı.
+   *
+   * Burada saklanması ŞART: durum her istekte veritabanından yeniden kuruluyor.
+   * Bellekte tutulsaydı sayaç her mesajda sıfırlanır ve "iki denemede atla"
+   * kuralı hiçbir zaman tetiklenmezdi (bkz. lib/chat/conversation.ts,
+   * MAX_ANSWER_MISSES).
+   */
+  missedAnswers: number;
 }
 
 /** JSONB'den okunan ürün listesini doğrular; bozuk satırlar atılır. */
@@ -183,6 +251,7 @@ function toStoredPreferences(value: unknown): StoredPreferences {
     searchDepth: 0,
     requestedCount: null,
     lastRecommendations: [],
+    missedAnswers: 0,
   };
 
   if (!value || typeof value !== "object" || Array.isArray(value)) return empty;
@@ -206,6 +275,10 @@ function toStoredPreferences(value: unknown): StoredPreferences {
           ? record.requestedCount
           : null,
       lastRecommendations: toShownProducts(record.lastRecommendations),
+      missedAnswers:
+        typeof record.missedAnswers === "number" && record.missedAnswers >= 0
+          ? record.missedAnswers
+          : 0,
     };
   }
 
@@ -245,6 +318,7 @@ function toNumber(value: unknown): number | null {
 const globalForStore = globalThis as unknown as {
   biomatchTranscripts?: Map<string, MemoryTranscript>;
   biomatchSessions?: Map<string, ConversationState>;
+  biomatchShareTokens?: Map<string, string>;
 };
 
 const memorySessions =
@@ -262,12 +336,65 @@ function createId(): string {
 }
 
 /**
+ * Paylaşım anahtarı — bağlantının TEK yetkilendirmesi.
+ *
+ * 32 rastgele bayt, URL'de güvenli alfabeyle. Uzunluğu abartılı değil: bu
+ * anahtar kaba kuvvetle denenebilecek tek şey ve arkasında bir kullanıcının
+ * bütün sohbeti duruyor. UUID de yeterli olurdu ama UUIDv7 zaman damgası
+ * taşıyor; paylaşım anahtarının ne zaman üretildiğini sızdırmasına gerek yok.
+ */
+function createShareToken(): string {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+
+  return btoa(String.fromCharCode(...bytes))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replaceAll("=", "");
+}
+
+/** Veritabanı satırını arayüzün beklediği mesaja çevirir. */
+function toChatMessage(message: {
+  id: string;
+  role: ChatMessage["role"];
+  content: string;
+  metadata: unknown;
+  createdAt: Date;
+}): ChatMessage {
+  const metadata = (message.metadata ?? {}) as {
+    recommendations?: RecommendedProduct[];
+  };
+
+  return {
+    id: message.id,
+    role: message.role,
+    content: message.content,
+    createdAt: message.createdAt.toISOString(),
+    ...(metadata.recommendations?.length
+      ? { recommendations: metadata.recommendations }
+      : {}),
+  };
+}
+
+/**
+ * `SYSTEM` mesajları kullanıcıya gösterilmez (bkz. types/chat.ts).
+ *
+ * Ayrı bir yardımcı: hem geçmiş dökümü hem paylaşılan döküm aynı kuralı
+ * uygulamak zorunda. Paylaşımda unutulsaydı, kullanıcıya hiç gösterilmemiş
+ * sistem metinleri bağlantıyı açan YABANCIYA görünürdü.
+ */
+function visibleMessages<T extends { role: ChatMessage["role"] }>(rows: T[]): T[] {
+  return rows.filter((message) => message.role !== "SYSTEM");
+}
+
+/**
  * Bellek modunda mesaj dökümü. Geçmiş kenar çubuğunun veritabanısız
  * geliştirmede de çalışması için tutulur; süreç kapanınca kaybolur.
  */
 interface MemoryTranscript extends SessionTranscript {
   title: string;
   updatedAt: string;
+  isPinned: boolean;
 }
 
 const memoryTranscripts =
@@ -275,6 +402,14 @@ const memoryTranscripts =
 
 if (process.env.NODE_ENV !== "production") {
   globalForStore.biomatchTranscripts = memoryTranscripts;
+}
+
+/** Bellek modunda paylaşım anahtarı -> oturum kimliği. */
+const memoryShareTokens =
+  globalForStore.biomatchShareTokens ?? new Map<string, string>();
+
+if (process.env.NODE_ENV !== "production") {
+  globalForStore.biomatchShareTokens = memoryShareTokens;
 }
 
 const memoryStore: ChatStore = {
@@ -299,7 +434,13 @@ const memoryStore: ChatStore = {
 
     memoryTranscripts.set(state.id, {
       stage,
+      /**
+       * Var olan başlık KORUNUR. Kullanıcı sohbeti yeniden adlandırdıysa
+       * (bkz. `rename`) o ad buraya yazılmış oluyor; her turda yeniden
+       * türetseydik kullanıcının verdiği ad bir sonraki mesajda silinirdi.
+       */
       title: existing?.title ?? deriveTitle(userMessage),
+      isPinned: existing?.isPinned ?? false,
       updatedAt: new Date().toISOString(),
       messages: [
         ...(existing?.messages ?? []),
@@ -318,21 +459,148 @@ const memoryStore: ChatStore = {
     return ids
       .map((id) => {
         const entry = memoryTranscripts.get(id);
-        return entry ? { id, title: entry.title, updatedAt: entry.updatedAt } : null;
+        return entry
+          ? {
+              id,
+              title: entry.title,
+              updatedAt: entry.updatedAt,
+              isPinned: entry.isPinned,
+              isShared: [...memoryShareTokens.values()].includes(id),
+            }
+          : null;
       })
       .filter((entry): entry is SessionSummary => entry !== null)
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      /**
+       * Sabitlenmişler önce, sonra en yeni. İki ölçüt tek karşılaştırmada:
+       * önce sabitleme farkına bakılıyor, eşitse tarihe düşülüyor.
+       */
+      .sort(
+        (a, b) =>
+          Number(b.isPinned) - Number(a.isPinned) ||
+          b.updatedAt.localeCompare(a.updatedAt),
+      );
+  },
+
+  async rename(sessionId, title) {
+    const entry = memoryTranscripts.get(sessionId);
+    if (!entry) return false;
+
+    memoryTranscripts.set(sessionId, { ...entry, title });
+    return true;
+  },
+
+  async setPinned(sessionId, isPinned) {
+    const entry = memoryTranscripts.get(sessionId);
+    if (!entry) return false;
+
+    /**
+     * `updatedAt` DOKUNULMAZ. Sabitleme bir sohbet hareketi değil bir
+     * düzenleme tercihi; tarihi tazeleseydi sabitlemeyi kaldıran kullanıcı
+     * sohbetini listenin en üstünde bulurdu.
+     */
+    memoryTranscripts.set(sessionId, { ...entry, isPinned });
+    return true;
+  },
+
+  async remove(sessionId) {
+    const vardi = memoryTranscripts.delete(sessionId);
+    memorySessions.delete(sessionId);
+    return vardi;
+  },
+
+  /**
+   * Bellek modunda paylaşım anahtarları ayrı bir haritada.
+   *
+   * Bu depo yalnızca veritabanısız geliştirme için; süreç kapanınca bağlantılar
+   * da ölüyor. Yine de uygulanıyor, çünkü eksik bırakılsaydı `DATABASE_URL`
+   * olmadan çalışan geliştirici paylaşım akışını hiç deneyemezdi.
+   */
+  async share(sessionId) {
+    if (!memoryTranscripts.has(sessionId)) return null;
+
+    for (const [token, id] of memoryShareTokens) {
+      if (id === sessionId) return token;
+    }
+
+    const token = createShareToken();
+    memoryShareTokens.set(token, sessionId);
+    return token;
+  },
+
+  async unshare(sessionId) {
+    for (const [token, id] of memoryShareTokens) {
+      if (id === sessionId) {
+        memoryShareTokens.delete(token);
+        return true;
+      }
+    }
+    return false;
+  },
+
+  async transcriptByShareToken(token) {
+    const sessionId = memoryShareTokens.get(token);
+    if (!sessionId) return null;
+
+    const entry = memoryTranscripts.get(sessionId);
+    if (!entry) return null;
+
+    return {
+      title: entry.title ?? "Adsız sohbet",
+      updatedAt: entry.updatedAt,
+      messages: visibleMessages(entry.messages),
+    };
   },
 
   async transcript(sessionId) {
     const entry = memoryTranscripts.get(sessionId);
-    return entry ? { stage: entry.stage, messages: entry.messages } : null;
+    if (!entry) return null;
+
+    /**
+     * Başlık döküme değil DURUMA bakıyor: plan orada yaşıyor. Döküme ayrıca
+     * kopyalansaydı kategori sonradan değiştiğinde (kullanıcı başka bir ürüne
+     * geçtiğinde) eski etiket donup kalırdı.
+     */
+    const label = memorySessions.get(sessionId)?.plan?.label;
+
+    return {
+      stage: entry.stage,
+      messages: entry.messages,
+      ...(label ? { title: label } : {}),
+    };
   },
 };
 
 // ---------------------------------------------------------------------------
 // Prisma tabanlı uygulama (üretim)
 // ---------------------------------------------------------------------------
+
+/**
+ * Bu oturum üzerinde DEĞİŞİKLİK yapılabilir mi?
+ *
+ * `transcript` içindeki okuma kuralının aynısı, tek yerde:
+ *   • Oturum bir hesaba bağlıysa YALNIZCA o hesap.
+ *   • Sahipsizse (anonim dönemden kalma) kimliği bilen herkes — kimlik UUIDv7
+ *     ve tahmin edilemez, zaten okuma yetkisi de aynı kurala dayanıyor.
+ *
+ * Prisma `postgres` rolüyle bağlanıyor ve RLS'i BAYPAS EDİYOR (bkz.
+ * prisma/sql/002_rls_policies.sql); yetkilendirmenin burada yapılması bu
+ * yüzden şart, veritabanı bunu bizim yerimize reddetmiyor.
+ */
+async function canMutateSession(sessionId: string): Promise<boolean> {
+  const { prisma } = await import("@/lib/prisma");
+  const { getCurrentUser } = await import("@/lib/supabase/server");
+
+  const session = await prisma.chatSession.findUnique({
+    where: { id: sessionId },
+    select: { userId: true },
+  });
+
+  if (!session) return false;
+  if (session.userId === null) return true;
+
+  const user = await getCurrentUser();
+  return user?.id === session.userId;
+}
 
 const prismaStore: ChatStore = {
   async create(isTemporary = false) {
@@ -414,6 +682,7 @@ const prismaStore: ChatStore = {
       searchDepth: stored.searchDepth,
       requestedCount: stored.requestedCount,
       lastRecommendations: stored.lastRecommendations,
+      missedAnswers: stored.missedAnswers,
     };
   },
 
@@ -447,6 +716,7 @@ const prismaStore: ChatStore = {
             searchDepth: state.searchDepth,
             requestedCount: state.requestedCount ?? null,
             lastRecommendations: state.lastRecommendations ?? [],
+            missedAnswers: state.missedAnswers ?? 0,
           } as unknown as Prisma.InputJsonValue,
           title: existing?.title ?? deriveTitle(userMessage),
         },
@@ -517,8 +787,25 @@ const prismaStore: ChatStore = {
        * (bkz. prisma/schema.prisma, `isTemporary`).
        */
       where: { ...where, isTemporary: false },
-      select: { id: true, title: true, updatedAt: true },
-      orderBy: { updatedAt: "desc" },
+      /**
+       * `shareToken` seçiliyor ama DIŞARI VERİLMİYOR: aşağıda boolean'a
+       * çevriliyor. Anahtarın kendisini listeye koymak, her geçmiş isteğinde
+       * bütün paylaşım bağlantılarını tarayıcıya göndermek olurdu.
+       */
+      select: {
+        id: true,
+        title: true,
+        updatedAt: true,
+        isPinned: true,
+        shareToken: true,
+      },
+      /**
+       * Sabitlenmişler önce, sonra en yeni. Sıralama VERİTABANINDA yapılıyor,
+       * `take: 50`'den sonra istemcide değil: 50 satır kesildikten sonra
+       * sıralasaydık, sabitlenmiş ama eski bir sohbet ilk 50'ye giremediği
+       * için listeden tamamen düşerdi — sabitlemenin tam tersi.
+       */
+      orderBy: [{ isPinned: "desc" }, { updatedAt: "desc" }],
       // Liste zaten bu kadarını gösteriyor; sınırsız sorgu gereksiz yük.
       take: 50,
     });
@@ -528,7 +815,132 @@ const prismaStore: ChatStore = {
       // Başlık ilk mesajdan türetiliyor; henüz mesaj yoksa boş olabilir.
       title: session.title ?? "Adsız sohbet",
       updatedAt: session.updatedAt.toISOString(),
+      isPinned: session.isPinned,
+      isShared: session.shareToken !== null,
     }));
+  },
+
+  /**
+   * Aşağıdaki İKİ YÖNTEM DE `prisma.update` DEĞİL ham SQL kullanıyor ve sebebi
+   * tek: `updatedAt` kolonu şemada `@updatedAt` işaretli, yani Prisma her
+   * `update()` çağrısında onu "şimdi"ye çekiyor.
+   *
+   * Geçmiş listesi `updatedAt`'e göre sıralı. Yeniden adlandırma ya da
+   * sabitleme bir SOHBET HAREKETİ değil, bir düzenleme; tarihi tazeleseydi
+   * kullanıcı adını değiştirdiği eski bir sohbeti listenin en üstünde bulur,
+   * sabitlemeyi kaldırdığı sohbet de aşağı ineceğine yukarı zıplardı.
+   *
+   * Etiketli şablon kullanıldığı için değerler parametre olarak gidiyor;
+   * SQL enjeksiyonu yüzeyi yok. `::uuid` şart — kolon uuid, parametre metin.
+   */
+  async rename(sessionId, title) {
+    if (!(await canMutateSession(sessionId))) return false;
+
+    const { prisma } = await import("@/lib/prisma");
+    await prisma.$executeRaw`
+      UPDATE public.chat_sessions SET title = ${title} WHERE id = ${sessionId}::uuid
+    `;
+    return true;
+  },
+
+  async setPinned(sessionId, isPinned) {
+    if (!(await canMutateSession(sessionId))) return false;
+
+    const { prisma } = await import("@/lib/prisma");
+    await prisma.$executeRaw`
+      UPDATE public.chat_sessions SET is_pinned = ${isPinned} WHERE id = ${sessionId}::uuid
+    `;
+    return true;
+  },
+
+  async remove(sessionId) {
+    if (!(await canMutateSession(sessionId))) return false;
+
+    const { prisma } = await import("@/lib/prisma");
+    /**
+     * Mesajlar YABANCI ANAHTARLA siliniyor (ON DELETE CASCADE, bkz.
+     * prisma/sql/000_schema.sql). Ayrıca `deleteMany` çağırmak hem gereksiz
+     * hem de iki ayrı işlem olurdu — arada hata olsa sahipsiz mesajlar kalırdı.
+     */
+    await prisma.chatSession.delete({ where: { id: sessionId } });
+    return true;
+  },
+
+  async share(sessionId) {
+    if (!(await canMutateSession(sessionId))) return null;
+
+    const { prisma } = await import("@/lib/prisma");
+
+    const existing = await prisma.chatSession.findUnique({
+      where: { id: sessionId },
+      select: { shareToken: true },
+    });
+
+    // Zaten paylaşılmışsa aynı anahtar döner; daha önce gönderilen bağlantı yaşasın.
+    if (existing?.shareToken) return existing.shareToken;
+
+    const token = createShareToken();
+
+    /**
+     * `updatedAt` bilerek TAZELENMİYOR — `rename`/`setPinned` ile aynı gerekçe:
+     * paylaşmak bir sohbet hareketi değil, bir düzenleme. Tazeleseydik eski bir
+     * sohbeti paylaşmak onu listenin en üstüne fırlatırdı.
+     */
+    await prisma.$executeRaw`
+      UPDATE public.chat_sessions SET share_token = ${token} WHERE id = ${sessionId}::uuid
+    `;
+    return token;
+  },
+
+  async unshare(sessionId) {
+    if (!(await canMutateSession(sessionId))) return false;
+
+    const { prisma } = await import("@/lib/prisma");
+    await prisma.$executeRaw`
+      UPDATE public.chat_sessions SET share_token = NULL WHERE id = ${sessionId}::uuid
+    `;
+    return true;
+  },
+
+  async transcriptByShareToken(token) {
+    const { prisma } = await import("@/lib/prisma");
+
+    /**
+     * SAHİPLİK ARANMIYOR ve bu kasıtlı: anahtarın varlığı zaten "sahibi bunu
+     * herkese açtı" demek. Yetkilendirme anahtarın kendisi.
+     *
+     * Buna karşılık dönen alanlar DAR: yalnızca başlık, mesajlar ve tarih.
+     * Oturum kimliği, kullanıcı kimliği, bütçe ve tercih verisi DIŞARIDA —
+     * paylaşılan şey sohbetin okunabilir hâli, sohbetin kendisi değil. Kimliği
+     * de sızdırsaydık bağlantıyı alan kişi sohbete YAZABİLİRDİ
+     * (bkz. `canMutateSession`, sahipsiz oturumlarda kimliği bilen herkes
+     * değiştirebiliyor).
+     */
+    const session = await prisma.chatSession.findUnique({
+      where: { shareToken: token },
+      select: {
+        title: true,
+        updatedAt: true,
+        messages: {
+          orderBy: { createdAt: "asc" },
+          select: {
+            id: true,
+            role: true,
+            content: true,
+            metadata: true,
+            createdAt: true,
+          },
+        },
+      },
+    });
+
+    if (!session) return null;
+
+    return {
+      title: session.title ?? "Adsız sohbet",
+      updatedAt: session.updatedAt.toISOString(),
+      messages: visibleMessages(session.messages).map(toChatMessage),
+    };
   },
 
   async transcript(sessionId) {
@@ -540,6 +952,13 @@ const prismaStore: ChatStore = {
       select: {
         userId: true,
         stage: true,
+        /**
+         * Başlık için gerekli: kategori planı bu JSONB alanda yaşıyor
+         * (bkz. `StoredPreferences`). `productCategory` kolonu da var ama o
+         * normalize ANAHTAR ("gaming-mouse"); kullanıcıya gösterilecek ad
+         * planın içindeki `label`.
+         */
+        preferences: true,
         messages: {
           orderBy: { createdAt: "asc" },
           select: {
@@ -568,27 +987,8 @@ const prismaStore: ChatStore = {
       if (user?.id !== session.userId) return null;
     }
 
-    /**
-     * `SYSTEM` mesajları kullanıcıya gösterilmez (bkz. types/chat.ts);
-     * geçmiş yeniden çizilirken de gösterilmemeli.
-     */
-    const visible = session.messages.filter((message) => message.role !== "SYSTEM");
-
-    const messages: ChatMessage[] = visible.map((message) => {
-      const metadata = (message.metadata ?? {}) as {
-        recommendations?: RecommendedProduct[];
-      };
-
-      return {
-        id: message.id,
-        role: message.role,
-        content: message.content,
-        createdAt: message.createdAt.toISOString(),
-        ...(metadata.recommendations?.length
-          ? { recommendations: metadata.recommendations }
-          : {}),
-      };
-    });
+    const visible = visibleMessages(session.messages);
+    const messages: ChatMessage[] = visible.map(toChatMessage);
 
     /**
      * Hızlı yanıtlar YALNIZCA son mesaja eklenir.
@@ -606,7 +1006,21 @@ const prismaStore: ChatStore = {
       last.quickReplies = lastMetadata.quickReplies;
     }
 
-    return { stage: session.stage, messages };
+    /**
+     * `preferences` şemasız JSONB — okurken tipine GÜVENİLMEZ. Eski satırlarda
+     * plan hiç olmayabilir (kategori belirlenmeden bırakılmış sohbet) ya da
+     * şema değişmişken yazılmış olabilir. Erişim bu yüzden adım adım
+     * daraltılıyor; bir başlık uğruna geçmişi açılamaz hâle getirmek olmaz.
+     */
+    const stored = session.preferences as Partial<StoredPreferences> | null;
+    const label =
+      typeof stored?.plan?.label === "string" ? stored.plan.label : undefined;
+
+    return {
+      stage: session.stage,
+      messages,
+      ...(label ? { title: label } : {}),
+    };
   },
 };
 

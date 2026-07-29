@@ -9,6 +9,7 @@ import {
   cheaperThreshold,
   disallowedMessage,
   isResetRequest,
+  aboutMessage,
   offTopicMessage,
   pendingQuestion,
   productFilters,
@@ -37,9 +38,13 @@ import {
 } from "@/lib/chat/quota";
 import { selectProducts } from "@/lib/chat/select";
 import { getChatStore } from "@/lib/chat/session-store";
-import { limitsFor } from "@/lib/chat/tier";
+import { ABOUT_GRANT, limitsFor } from "@/lib/chat/tier";
 import { getCurrentUser, tierForUser } from "@/lib/supabase/server";
-import { toPriorityMode, understand } from "@/lib/chat/understand";
+import {
+  isAboutAssistant,
+  toPriorityMode,
+  understand,
+} from "@/lib/chat/understand";
 import {
   MAX_SEARCH_DEPTH,
   MIN_EXPANSION_BUDGET_MS,
@@ -85,11 +90,16 @@ export const runtime = "nodejs";
 /**
  * Fonksiyonun üst süre sınırı (sn).
  *
- * Açıkça yazılması şart: `SCRAPE_BUDGET_MS` 14 sn ve buna Claude çağrıları ile
- * veritabanı yazımı ekleniyor. Barındırma platformlarının varsayılan sınırı
- * (Vercel'de 10 sn) bunun ALTINDA kalır ve bizim kendi bütçemiz dolmadan
- * fonksiyon kesilir — kullanıcı yanıt yerine 504 görür. 30 sn, soğuk bir
- * Akakçe sorgusunun (~10,6 sn) üstüne rahat pay bırakır.
+ * Açıkça yazılması şart: `SCRAPE_BUDGET_MS` 20 sn ve buna Claude çağrıları
+ * (anlama + plan + seçim) ile veritabanı yazımı ekleniyor. Barındırma
+ * platformlarının varsayılan sınırı (Vercel'de 10 sn) bunun ALTINDA kalır ve
+ * bizim kendi bütçemiz dolmadan fonksiyon kesilir — kullanıcı yanıt yerine 504
+ * görür.
+ *
+ * PAY DAR: 20 sn scraping + ~3 üç LLM turu, en kötü durumda 30 sn'ye yaklaşıyor.
+ * `SCRAPE_BUDGET_MS` yükseltilecekse bu sabit de birlikte yükseltilmeli;
+ * ikisinin ayrışması, yalnızca yavaş isteklerde ortaya çıkan ve yerelde hiç
+ * görünmeyen bir 504 kaynağı olur.
  */
 export const maxDuration = 30;
 
@@ -132,11 +142,46 @@ const globalForRate = globalThis as unknown as {
 const rateBuckets = globalForRate.biomatchRate ?? new Map<string, number[]>();
 if (process.env.NODE_ENV !== "production") globalForRate.biomatchRate = rateBuckets;
 
+/**
+ * ---------------------------------------------------------------------------
+ * İstemci kimliği — kotanın ve hız sınırının DAYANDIĞI değer
+ * ---------------------------------------------------------------------------
+ * Bu fonksiyon bir dönem zincirin İLK öğesini alıyordu ve bu, misafir kotasını
+ * da hız sınırını da tamamen etkisiz kılıyordu (doğrulandı 2026-07-29: sahte
+ * `X-Forwarded-For` ile her istek taze bir ömürlük hak alıyordu).
+ *
+ * Sebep, `X-Forwarded-For`un nasıl çalıştığı: her vekil, isteği ALDIĞI adresi
+ * zincirin SONUNA ekler. Yani istemci `X-Forwarded-For: 1.2.3.4` gönderirse
+ * vekil bunu `1.2.3.4, <gerçek IP>` hâline getirir. Zincirin BAŞI istemcinin
+ * yazdığı şey, SONU vekilin doğruladığı şeydir. İlkini almak, kimliği doğrudan
+ * saldırgana sormak demekti.
+ *
+ * Son öğeyi almak her iki vekil davranışında da doğru:
+ *   - Başlığı ÜZERİNE YAZAN vekilde (Vercel) tek değer vardır, sonu da odur.
+ *   - Başlığa EKLEYEN vekilde son değer, vekilin gördüğü TCP eşidir.
+ *
+ * `x-real-ip` yalnızca yedek: onu da vekil yazıyor ama zincir kadar standart
+ * değil ve tek başına güvenilecek kadar yaygın değil.
+ *
+ * YEREL GELİŞTİRMEDE hiçbir vekil yok, dolayısıyla başlık yine sahte olabilir.
+ * Bu kabul edilebilir: kota zaten `ENFORCE_FREE_QUOTA` ile kapatılabiliyor ve
+ * geliştirme makinesinde korunacak bir maliyet yok.
+ */
 function clientKey(request: Request): string {
-  const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded) return forwarded.split(",")[0].trim();
+  const chain = request.headers.get("x-forwarded-for");
 
-  return request.headers.get("x-real-ip") ?? "local";
+  if (chain) {
+    const hops = chain
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0);
+
+    // Zincirin SONU — güvenilen vekilin eklediği değer, istemcinin yazdığı değil.
+    const nearest = hops.at(-1);
+    if (nearest) return nearest;
+  }
+
+  return request.headers.get("x-real-ip")?.trim() || "local";
 }
 
 /** İstek sınır içindeyse true döner ve isteği kaydeder. */
@@ -401,6 +446,67 @@ export async function POST(request: Request): Promise<Response> {
       isExhausted(quotaNow) &&
       (state.plan === null || state.shownIds.length > 0)
     ) {
+      /**
+       * KAPIDA TEK İSTİSNA — "BioMatch nedir?" bir kez cevaplanır.
+       *
+       * Hakkı bitmiş kullanıcıya, uygulamanın ne olduğunu sorduğunda "hakkınız
+       * bitti" demek onu iki kez geri çevirmek oluyordu: ne ürün görüyor ne de
+       * neyi kaçırdığını öğreniyor. Giriş yapmaya ikna olması için önce ne
+       * olduğunu bilmesi gerekiyor.
+       *
+       * ÜÇ şey bu istisnayı güvenli tutuyor:
+       *
+       *   1. Sınıflandırma KURALLA yapılıyor, modele sorulmuyor. Kapının
+       *      varlık sebebi hakkı bitmiş kullanıcının LLM maliyeti üretmemesi;
+       *      burada `understand()` çağırmak o sebebi ortadan kaldırırdı.
+       *   2. Cevap sabit bir şablon (`aboutMessage`), model üretimi değil.
+       *   3. Hak BİR KEZ veriliyor ve ayrı bir sayaçta tutuluyor. Sayaç
+       *      kimliğe bağlı, oturuma değil — yeni sohbet açmak hakkı
+       *      tazelemiyor.
+       */
+      if (isAboutAssistant(message)) {
+        const grantId = quotaIdentity({
+          userId: user?.id ?? null,
+          clientKey: clientKey(request),
+          scope: "about",
+        });
+
+        /**
+         * ÖNCE OKU, sonra harca.
+         *
+         * Doğrudan `consumeQuota` çağırmak da doğru cevabı veriyordu ama sayacı
+         * reddedilen isteklerde de artırıyordu: kilitli kullanıcı "sen kimsin"
+         * yazmayı sürdürerek her mesajda bir veritabanı yazması ürettirebilirdi.
+         * Okuma tarafında böyle bir kapı yok.
+         *
+         * Aradaki yarış kabul edildi: iki eşzamanlı istek ikisi de 0 okuyup iki
+         * kez cevap alabilir. Bedeli sabit bir şablon metni; karşılığında sonsuz
+         * yazma kapanıyor.
+         */
+        const granted = await readQuota(grantId, ABOUT_GRANT);
+        const grant = granted.allowed
+          ? await consumeQuota(grantId, ABOUT_GRANT)
+          : granted;
+
+        if (grant.allowed) {
+          const { content, quickReplies } = aboutMessage(tier);
+
+          return NextResponse.json({
+            sessionId: state.id,
+            stage: stageFor(state),
+            message: assistantMessage(content, { quickReplies }),
+            quotaExhausted: true,
+            /**
+             * `locked` YİNE true: arama hakkı geri gelmedi, yalnızca bu soru
+             * cevaplandı. False deseydik arayüz girdiyi açar ve kullanıcı
+             * yazabildiği hâlde her mesajda duvara toslardı.
+             */
+            locked: true,
+            ...(state.plan ? { title: state.plan.label } : {}),
+          } satisfies ChatResponseBody);
+        }
+      }
+
       const { content, quickReplies } = quotaExhaustedMessage(
         tier,
         quotaNow.limit,
@@ -412,6 +518,7 @@ export async function POST(request: Request): Promise<Response> {
         message: assistantMessage(content, { quickReplies }),
         quotaExhausted: true,
         locked: true,
+        ...(state.plan ? { title: state.plan.label } : {}),
       } satisfies ChatResponseBody);
     }
 
@@ -424,7 +531,14 @@ export async function POST(request: Request): Promise<Response> {
 
       // --- 5. Alışveriş dışı niyetler --------------------------------------
       // Durum DEĞİŞTİRİLMEZ: konu dışı bir mesaj sohbetin ilerleyişini bozmamalı.
-      if (understanding.intent === "off_topic") {
+      if (understanding.intent === "about") {
+        /**
+         * Kimlik sorusu da durumu değiştirmez ama konu dışı DEĞİLDİR:
+         * kullanıcı asistanın ne olduğunu sorduğunda cevabını alır.
+         */
+        const { content, quickReplies } = aboutMessage(tier);
+        reply = assistantMessage(content, { quickReplies });
+      } else if (understanding.intent === "off_topic") {
         const { content, quickReplies } = offTopicMessage();
         reply = assistantMessage(content, { quickReplies });
       } else if (understanding.intent === "disallowed") {
@@ -847,6 +961,11 @@ export async function POST(request: Request): Promise<Response> {
       // Yalnızca sorun varsa alan doldurulur; arayüz buna göre uyarı gösterir.
       ...(quotaExhausted ? { quotaExhausted: true } : {}),
       ...(locked ? { locked: true } : {}),
+      /**
+       * Başlık YALNIZCA kategori belirlendiyse gider (bkz. types/chat.ts).
+       * Plan yokken alan hiç gönderilmiyor; arayüz de başlığı çizmiyor.
+       */
+      ...(state.plan ? { title: state.plan.label } : {}),
     };
 
     return NextResponse.json(body);
