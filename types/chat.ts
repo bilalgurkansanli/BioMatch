@@ -115,22 +115,12 @@ export interface ChatMessage {
   quickReplies?: string[];
 }
 
-/**
- * `POST /api/chat` istek gövdesi.
- *
- * Kullanıcının kendi API anahtarı burada DEĞİL, `x-anthropic-api-key`
- * başlığında taşınır — gövde doğrulama hatalarında yankılanabiliyor ve
- * geliştirici araçlarının "Payload" sekmesinde kalıcı görünüyor
- * (bkz. lib/chat/api-key.ts).
- */
+/** `POST /api/chat` istek gövdesi. */
 export interface ChatRequestBody {
   /** İlk mesajda null; sunucu yeni oturum açıp kimliğini geri döndürür. */
   sessionId: string | null;
   message: string;
 }
-
-/** Kullanıcının kendi anahtarının reddedilme sebebi. */
-export type ApiKeyFailureReason = "invalid" | "quota";
 
 /** `POST /api/chat` başarılı yanıt gövdesi. */
 export interface ChatResponseBody {
@@ -140,17 +130,22 @@ export interface ChatResponseBody {
   /** Asistanın ürettiği yanıt. */
   message: ChatMessage;
   /**
-   * Yalnızca kullanıcının anahtarı reddedildiğinde dolu olur.
+   * Bu mesaj kota yüzünden reddedildiyse true.
    *
-   * Sohbet bu durumda da yanıt döndürür (kural tabanlı yola düşer); bu alan
-   * "asistan köreldi, anahtarına bak" demenin yoludur.
-   */
-  apiKeyFailure?: ApiKeyFailureReason;
-  /**
-   * Günlük ücretsiz arama hakkı bittiyse true.
-   *
-   * Yanıt yine 200'dür ve asistan mesajı taşır (sohbet kesilmez); bu alan
-   * arayüzün API anahtarı seçeneğini öne çıkarması içindir.
+   * Yanıt yine 200'dür ve asistan mesajı taşır — sohbet kesilmez, kullanıcı
+   * hakkının bittiğini bir hata ekranından değil asistandan öğrenir.
    */
   quotaExhausted?: boolean;
+  /**
+   * Bir sonraki mesaj kesin reddedilecekse true — arayüz yazma alanını kapatır.
+   *
+   * `quotaExhausted` ile farkı ZAMANLAMA: o, "bu mesaj reddedildi" demek;
+   * bu ise "bundan sonrası da reddedilecek". Misafir ürün listesini aldığı
+   * turda yanıt başarılıdır (`quotaExhausted` yoktur) ama `locked` gelir.
+   *
+   * Bir GÖSTERİM bilgisidir, güvenlik sınırı değil: gerçek kapı sunucuda
+   * (bkz. app/api/chat/route.ts, "ERKEN KAPI"). İstemcinin bunu yok sayması
+   * yalnızca 200 dönen bir "hakkın doldu" mesajı getirir.
+   */
+  locked?: boolean;
 }

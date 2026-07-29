@@ -7,6 +7,7 @@ import type {
 } from "@/types/chat";
 
 import type { CategoryPlan, PlanQuestion } from "./plan";
+import { TIER_LIMITS, type UserTier } from "./tier";
 import type { Understanding } from "./understand";
 
 /**
@@ -204,14 +205,21 @@ const CATEGORY_EXAMPLES = [
 
 /**
  * Cevaplanmayı bekleyen ilk soruyu döndürür; hepsi cevaplandıysa null.
- * Sıra: plana özel sorular -> öncelik -> bütçe.
+ *
+ * Sıra: BÜTÇE -> plana özel sorular.
+ *
+ * Bütçe EN BAŞA alındı. Eskiden en sondaydı ve pratikte sorulmuyordu: plan 4
+ * soru üretiyor, kullanıcı üçüncü-dördüncüde sıkılıp "sen seç" diyor ya da
+ * doğrudan ürün istiyordu; bütçe sırası hiç gelmiyordu (gözlemlendi
+ * 2026-07-29). Oysa bütçe, sonucu en çok belirleyen tek girdi — hem aday
+ * havuzunu daraltıyor (bkz. fetch.ts, bütçe tabanı) hem de sıralamayı
+ * yönlendiriyor (score.ts, yakınlık skorlaması).
+ *
+ * Önce sorulmasının ikinci faydası: kullanıcı akışı yarıda bıraksa bile
+ * elimizde en değerli bilgi kalmış oluyor.
  */
 export function pendingQuestion(state: ConversationState): PlanQuestion | null {
   if (!state.plan) return null;
-
-  for (const question of state.plan.questions) {
-    if (!state.preferences[question.id]) return question;
-  }
 
   const budgetKnown =
     state.budgetMin !== null ||
@@ -219,6 +227,10 @@ export function pendingQuestion(state: ConversationState): PlanQuestion | null {
     state.preferences[BUDGET_QUESTION.id] === "any";
 
   if (!budgetKnown) return BUDGET_QUESTION;
+
+  for (const question of state.plan.questions) {
+    if (!state.preferences[question.id]) return question;
+  }
 
   return null;
 }
@@ -359,17 +371,34 @@ export function offTopicMessage(): { content: string; quickReplies: string[] } {
  * Hata değil, normal bir asistan mesajı olarak döner: sohbet penceresi
  * kapanmasın, kullanıcı ne yapabileceğini görsün.
  */
-export function quotaExhaustedMessage(limit: number): {
+export function quotaExhaustedMessage(
+  tier: UserTier,
+  limit: number,
+): {
   content: string;
   quickReplies: string[];
 } {
+  /**
+   * Misafire "yarın tekrar gel" DENMEZ: hakkı ömürlük, yarın da yenilenmiyor.
+   * Yanlış bir umut vermek, kullanıcıyı boşuna geri getirmek olurdu.
+   */
+  if (tier === "guest") {
+    return {
+      content:
+        `Daha fazla hakkınız bulunmamaktadır. Daha fazla ürüne bakmak için ` +
+        `Google ile giriş yapınız.\n\n` +
+        `Misafir olarak ${limit} ürün araması yapılabiliyor ve bu hak ` +
+        `yenilenmiyor. Giriş yaparsanız günde ` +
+        `${TIER_LIMITS.member.searches} arama hakkınız olur ve sohbetleriniz ` +
+        `kaydedilir.`,
+      quickReplies: [],
+    };
+  }
+
   return {
     content:
-      `Bugünlük ücretsiz arama hakkın doldu (günde ${limit} ürün araması).\n\n` +
-      `Kendi Anthropic API anahtarını girersen sınırsız arama yapabilirsin — ` +
-      `sağ üstteki "API anahtarı" düğmesinden ekleyebilirsin. Anahtarın ` +
-      `sunucuya kaydedilmez.\n\n` +
-      `Ya da yarın tekrar uğra.`,
+      `Bugünlük arama hakkın doldu (günde ${limit} ürün araması).\n\n` +
+      `Yarın tekrar uğrayabilirsin.`,
     quickReplies: [],
   };
 }

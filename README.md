@@ -141,57 +141,61 @@ sayfalamaya geçildi. Uçtan uca etkisi: 20 ürün / 4 tur → **35 ürün / 7 t
 - **Havuz tükenince farklı mesaj verilir.** "Ürün bulamadım" ile "hepsini
   gösterdim" aynı şey değildir; ikincisinde kullanıcıya çıkış yolları sunulur.
 
-### Kendi API anahtarı
+### Kullanım katmanları ve kota
 
-Kullanıcı kendi Anthropic anahtarını girerse sorular onun kotasından düşer ve
-dakikalık istek sınırı 20'den 60'a çıkar.
+Sınırlar **katmana** bağlıdır ve tek yerde tanımlıdır (`lib/chat/tier.ts`):
 
-Anahtar bir **kimlik bilgisidir**; tasarım buna göre:
+| Katman | Arama hakkı | Sayaç | Mesaj sınırı | Sohbet geçmişi |
+| ------ | ----------- | ----- | ------------ | -------------- |
+| Misafir | 1 | `guest_usage` — **hiç sıfırlanmaz** | 200 karakter | Yok |
+| Google ile giriş | 3 | `daily_usage` — her gün (UTC) | 500 karakter | Var |
 
-| Karar | Neden |
-| ----- | ----- |
-| İstek **gövdesinde değil, `x-anthropic-api-key` başlığında** | Gövde doğrulama hatalarında yankılanabiliyor, ara katmanlarda kaydediliyor ve tarayıcı geliştirici araçlarının "Payload" sekmesinde kalıcı görünüyor |
-| Sunucuda **hiçbir yere yazılmaz** | Veritabanına değil, oturuma değil, loga değil. Yalnızca o turdaki LLM çağrılarına verilir |
-| Loga **ham hata nesnesi gitmez** | Bazı HTTP istemcileri hata nesnesine isteği (başlıklar dahil) iliştiriyor. `describeApiError` yalnızca durum kodu + maskelenmiş mesaj çıkarır |
-| Biçim elemesi (`sk-ant-…`) | Yanlış yapıştırılan bir parolayı Anthropic'e göndermeden yakalar |
-| Tarayıcıda `localStorage` | Sunucu saklamadığı için kalıcılığın tek yeri burası. XSS'te okunabilir — panel bunu açıkça söyler |
+Katmanı **sunucu** belirler: oturum çerezi `getUser()` ile doğrulanır. Arayüzün
+elindeki değer yalnızca gösterim içindir — istemcinin "ben üyeyim" demesi sınırı
+yükseltmez. Sınırlar ortam değişkeniyle **ayarlanamaz**; bu sayaç kullanıcıların
+çıkardığı LLM ve Firecrawl maliyetini sınırlayan tek koruma ve yanlışlıkla
+üretime taşınan bir değişken onu sessizce yükseltebilirdi.
 
-Anahtar reddedilirse (401/403) veya kotaya takılırsa (429) sohbet **kesilmez**:
-kural tabanlı anlama yoluna düşer ve kullanıcıya "asistan basit modda" uyarısı
-gösterilir. Sessizce körelmek, kullanıcının anahtarının çalıştığını sanmasına
-yol açardı.
+Misafirin hakkı **ömürlüktür**: bir kez bakar, devamı için giriş yapar. Bunun
+bilinen bedeli, kabul edilerek seçildi — misafirin tek kimliği IP özeti olduğu
+için aynı IP'yi paylaşan herkes tek hakkı paylaşır ve o hak yenilenmez. Türkiye
+mobil operatörlerinde CGNAT yaygın, yani bir çıkış IP'sinin arkasında yüzlerce
+kişi olabiliyor: o ağdan ilk gelen hakkı kullanınca sonrakiler doğrudan giriş
+ekranına çarpar. Alternatifler daha kötüydü — tarayıcı işareti gizli sekmede
+sıfırlanır (yani hiç koruma değil), giriş zorunluluğu ise ürüne bakmak isteyen
+herkesi kapıda kaybettirirdi.
 
-`npm run test:apikey` bu iddiaları doğrular (`LIVE=1` ile çalışan sunucuya karşı
-geçersiz anahtar denemesi de yapar).
+Giriş yapmış kullanıcı **hesabıyla** sayılır, IP'siyle değil — ağ değiştirince
+hakkı sıfırlanmaz, paylaşılan bir IP'de de başkasının hakkını yemez.
 
-> Dakikalık tavan kendi anahtarıyla da vardır, yalnızca yükselir. Sebebi: hız
-> sınırı bizim LLM maliyetimizi **ve** pazaryerlerine binen yükü koruyor;
-> kullanıcının anahtarı yalnızca birincisini üstlenir.
-
-### Ücretsiz kullanım kotası
-
-Ücretsiz katmanda günde **3 ürün araması** hakkı vardır (`FREE_DAILY_SEARCHES`).
+Ürün listesini gören ve hakkı biten kullanıcının **yazma alanı kapanır**
+(`ChatResponseBody.locked`). Bu bir gösterim kolaylığı; gerçek kapı sunucuda.
 
 **Kota mesaj başına değil, arama başına harcanır.** Sebep akışın kendisi:
 kullanıcı "mouse arıyorum" dedikten sonra asistan 3-4 soru soruyor. Mesaj
-başına sayılsaydı tek bir arama günlük hakkın tamamını yer, kullanıcı tavsiyeyi
-hiç göremezdi. Ölçüm: 7 mesajlık bir oturum (5 soru-cevap + "başkalarını
-göster" + "daha ucuzları göster") sayacı **1** artırır.
+başına sayılsaydı tek bir arama hakkın tamamını yer, kullanıcı tavsiyeyi hiç
+göremezdi. Ölçüm: 7 mesajlık bir oturum (5 soru-cevap + "başkalarını göster" +
+"daha ucuzları göster") sayacı **1** artırır.
 
 Hak, kategori planı gerçekten kurulduğunda harcanır — reddedilen ya da
 üretilemeyen aramalar kullanıcının hakkını yemez. Kontrol iki noktada yapılır:
 
-- **Erken kapı:** aktif araması olmayan ve hakkı bitmiş kullanıcı LLM'e hiç
-  gidilmeden reddedilir. Biten kota için para harcamanın anlamı yok.
-- **Geç kapı:** mevcut aramasına devam eden kullanıcı serbesttir; yalnızca
-  **yeni** bir arama başlatmak istediğinde reddedilir.
+- **Erken kapı:** hakkı bitmiş kullanıcı LLM'e hiç gidilmeden reddedilir — hem
+  henüz arama başlatmamışsa hem de ürün listesini zaten görmüşse. Biten kota
+  için para harcamanın anlamı yok.
+- **Geç kapı:** hakkını harcayıp planı kurulmuş ama henüz ürün görmemiş
+  kullanıcı serbesttir; soruları cevaplayıp listesini alabilir. Yalnızca
+  **yeni** bir arama başlatmak istediğinde reddedilir. Kapatılsaydı misafir ilk
+  mesajından sonra kilitlenir, hakkı hiç kullanılmadan yanardı.
 
-Kendi API anahtarını giren kullanıcı bu sayaçtan hiç geçmez.
+**Gizlilik:** hiçbir sayaç tablosunda IP adresi tutulmaz. `identity_hash`,
+`QUOTA_SALT` ile karıştırılmış SHA-256 özetidir (misafirde `ip:<adres>`, üyede
+`user:<uuid>`) — sayaç tutmak için IP'nin kendisini bilmek gerekmiyor, "aynı
+ziyaretçi mi" sorusunun cevabı yeterli. Tablolar RLS ile kapalıdır; yalnızca
+sunucu erişir.
 
-**Gizlilik:** `daily_usage` tablosunda IP adresi tutulmaz. `identity_hash`,
-IP'nin `QUOTA_SALT` ile karıştırılmış SHA-256 özetidir — sayaç tutmak için
-IP'nin kendisini bilmek gerekmiyor, "aynı ziyaretçi mi" sorusunun cevabı
-yeterli. Tablo RLS ile kapalıdır; yalnızca sunucu erişir.
+`guest_usage` satırları 30 günlük temizlikte **silinmez** — silinseydi ömürlük
+hak sessizce yenilenirdi. Satır başına ~80 bayt.
 
 > Yöntem kusurludur ve öyle olduğu bilinerek seçilmiştir: aynı NAT arkasındaki
 > kullanıcılar tek kimlik sayılır. Kesin çözüm giriş zorunluluğu olurdu.
@@ -236,8 +240,8 @@ bilerek kabul edilmez.
   desteklemez (yalnızca `DENY`/`SAMEORIGIN`) ve verilirse bazı tarayıcılarda
   `frame-ancestors`'ı ezip gömmeyi tamamen engeller.
 - iframe `sandbox` **almaz** — `allow-same-origin` olmadan `localStorage`
-  kapanır ve kullanıcının kendi API anahtarını kaydetme özelliği çalışmaz.
-  İçerik zaten bizim origin'imizden geliyor.
+  kapanır, çerez tercihi ve misafir seçimi hatırlanamaz. İçerik zaten bizim
+  origin'imizden geliyor.
 
 ## Veritabanı
 
@@ -315,7 +319,44 @@ Her iki durumda da ardından sırayla:
 - [x] **Adım 3** — Sohbet arayüzü bileşenleri
 - [x] **Adım 4** — `/api/chat` rotası, mock veri katmanı ve F/P algoritması
 - [x] **Adım 5** — Tavsiye sonrası sohbet, havuz derinleştirme, tekilleştirme
-- [x] **Adım 6** — Kendi API anahtarı, günlük kota, siteye gömme
+- [x] **Adım 6** — Kullanım kotası, siteye gömme
+- [x] **Adım 7** — Google girişi, açılış ekranı, katman sınırları, çerez onayı
+
+### Akakçe kategori yolu — cevapların gerçekten uygulanması
+
+Kullanıcının seçtiği özellik **üç katmanda** korunuyor. Sıralama gücüne göre:
+
+1. **Akakçe kategori filtresi (yapısal).** Arama sayfası yerine kategori
+   sayfasına gidilir: `/kulaklik/kulak-ustu-kulaklik.html`. Ürünler Akakçe'nin
+   *kendi* sınıflandırmasına göre süzülü gelir, yani yanlış sınıftan ürün
+   gelmesi mümkün değil (ölçüm 2026-07-29: `/kulaklik/kulak-ici-kulaklik.html`
+   → 32 ürün, 0 kulak üstü).
+2. **Başlık çelişkisi** (`contradictsAnswers`) — kalan boyutlar için.
+3. **Seçim modeli** — tercihleri havuz üzerinde son kez uygular.
+
+Kategori yolu **fazladan istek gerektirmez**: slug, ilk aramanın ürün
+URL'lerinden okunur (`/klavye/en-ucuz-…` → `klavye`). Filtre sözlüğü kategori
+sayfasından bir kez okunur ve 30 gün yaşar; bu okuma **yanıt gönderildikten
+sonra** yapılır — turun içinde denendiğinde soğuk sayfa (~10,6 sn) tur
+bütçesine sığmıyor ve sözlük her seferinde sessizce boş kalıyordu.
+
+Ölçülen URL davranışı:
+
+| URL | Sonuç |
+| --- | --- |
+| `/kulaklik.html` | kategori, 32 ürün |
+| `/kulaklik/kulak-ici-kulaklik.html` | nitelik filtresi, 32 ürün, 0 kulak üstü |
+| `/kulaklik.html/0-3000tl` | fiyat filtresi çalışıyor |
+| `/kulaklik/kulak-ici-kulaklik.html/0-3000tl` | **404** — ikisi birleşmiyor |
+
+Fiyat bu yüzden URL'den değil kendi kodumuzdan uygulanıyor; zaten doğru
+bölünme, çünkü bütçemiz bir tavan değil hedef bandı.
+
+İki emniyet var: filtre **eşleşmezse** filtresiz kategoriye düşülür (yanlış
+filtre uygulamaktansa), kategori yolu **sonuç vermezse** aramaya dönülür (yanlış
+tahminin bedeli sessiz bir boşluk olmasın). Ayrıca öğrenilen slug kullanıcının
+sorduğu genelliğe çekilir: "kulaklık" araması ağırlıkla `bluetooth-kulaklik`
+döndürüyor ve o yola sabitlenmek kablolu modelleri sessizce listeden düşürürdü.
 
 ## Veri Kaynağı (Scraping)
 

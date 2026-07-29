@@ -6,16 +6,17 @@ import { getChatStore, type SessionSummary } from "@/lib/chat/session-store";
  * ---------------------------------------------------------------------------
  * GET /api/sessions?ids=a,b,c — geçmiş listesi
  * ---------------------------------------------------------------------------
- * Kimlikler İSTEMCİDEN gelir. Sunucu "bu kullanıcının oturumları" diye bir
- * sorgu yapamaz: oturumlar anonim, `userId` boş. Tarayıcı kendi açtığı
- * oturumların kimliklerini `localStorage`'da tutar ve burada özetlerini ister.
+ * Liste GİRİŞ YAPMIŞ kullanıcının oturumlarıdır ve sorgu `userId` üzerinden
+ * yapılır (bkz. lib/chat/session-store.ts, `summaries`). Yani geçmiş cihaza
+ * değil hesaba bağlı: başka bilgisayardan giren aynı sohbetleri görür.
  *
- * GÜVENLİK: kimliği bilen içeriği görebilir. Bu, mevcut `POST /api/chat`
- * davranışıyla aynı seviye — orada da oturum kimliğiyle sohbete devam
- * edilebiliyor. Kimlikler UUIDv7; tahmin edilemez.
+ * `ids` yine de kabul ediliyor ama artık ikincil: kullanıcının giriş yapmadan
+ * ÖNCE açtığı, henüz hesabına devredilmemiş oturumları listeye katmak için.
+ * Boş gelmesi bir hata değil — giriş yapmış kullanıcının listesi onsuz da dolu.
  *
- * Giriş özelliği eklendiğinde bu rota `userId` üzerinden sorgulamaya
- * çevrilmeli; o zaman istemcinin liste tutmasına gerek kalmaz.
+ * GÜVENLİK: `ids` ile gelen oturumlardan yalnızca SAHİPSİZ olanlar döner. Bir
+ * sohbet bir hesaba bağlandıktan sonra o hesabın verisidir; kimliği elinde
+ * tutan ama o hesaba giriş yapmamış birine gösterilmez.
  * ---------------------------------------------------------------------------
  */
 
@@ -45,10 +46,14 @@ export async function GET(request: Request): Promise<Response> {
     .filter((id) => UUID.test(id))
     .slice(0, MAX_IDS);
 
-  if (ids.length === 0) {
-    return NextResponse.json({ sessions: [] } satisfies SessionListResponse);
-  }
-
+  /**
+   * BOŞ `ids` ile de devam edilir.
+   *
+   * Eskiden burada erken dönülüyordu; o hâliyle giriş yapmış bir kullanıcının
+   * başka cihazdaki geçmişi asla görünmüyordu — tarayıcıda kimlik yoksa sorgu
+   * hiç çalışmıyordu. Sahipsiz oturum + girişsiz kullanıcı durumunda boş liste
+   * dönmeyi depo katmanı zaten hallediyor.
+   */
   try {
     const store = await getChatStore();
     const sessions = await store.summaries(ids);

@@ -50,5 +50,17 @@ export async function purgeExpired(): Promise<PurgeResult> {
     where: { expiresAt: { lt: new Date() } },
   });
 
+  /**
+   * `guest_usage` BİLEREK temizlenmiyor.
+   *
+   * Misafirin arama hakkı ömürlük (bkz. lib/chat/tier.ts); satırı silmek o
+   * hakkı sessizce yenilerdi ve "bir kez" sınırı fiilen "ayda bir kez"e
+   * dönerdi. Boyut da sorun değil: satır başına ~80 bayt, 100 bin misafir
+   * ~8 MB — 500 MB'lık sınırın yanında ihmal edilebilir.
+   *
+   * `daily_usage` de temizlenmiyor ama sebebi farklı: eski günlerin satırları
+   * zaten sorgulanmıyor ve büyüme hızı düşük. Şişmeye başlarsa `day` indeksi
+   * üzerinden toplu silinebilir — orada silmek bir hakkı geri vermez.
+   */
   return { sessions: sessions.count, products: products.count };
 }

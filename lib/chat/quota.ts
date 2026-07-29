@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 
+import type { TierLimits } from "./tier";
+
 /**
  * ---------------------------------------------------------------------------
  * Ücretsiz kullanım kotası
@@ -7,38 +9,33 @@ import { createHash } from "node:crypto";
  * Kota MESAJ başına değil, ÜRÜN ARAMASI başına harcanır.
  *
  * Sebebi akışın kendisi: kullanıcı "mouse arıyorum" dedikten sonra asistan
- * 3-4 soru soruyor. Mesaj başına saysaydık tek bir ürün araması günlük hakkın
+ * 3-4 soru soruyor. Mesaj başına saysaydık tek bir ürün araması hakkın
  * tamamını yerdi ve kullanıcı tavsiyeyi hiç göremezdi. "Başkalarını göster"
  * gibi iyileştirmeler de ücretsizdir — aynı aramanın devamıdır.
  *
- * Kendi API anahtarını getiren kullanıcı bu sayaçtan hiç geçmez.
+ * Hak KATMANA bağlıdır ve iki farklı PENCEREDE tutulur (bkz. lib/chat/tier.ts):
+ *
+ *   misafir → ömürlük 1 arama → `guest_usage` tablosu, hiç sıfırlanmaz
+ *   üye     → günlük  3 arama → `daily_usage` tablosu, UTC gününde sıfırlanır
+ *
+ * Bu dosya sınırı belirlemez, verilen sınırı uygular.
  * ---------------------------------------------------------------------------
  */
-
-/** Ücretsiz katmanda günlük ürün araması hakkı. */
-const DEFAULT_DAILY_LIMIT = 3;
-
-export function dailyLimit(): number {
-  const raw = Number(process.env.FREE_DAILY_SEARCHES);
-  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : DEFAULT_DAILY_LIMIT;
-}
 
 /**
  * Kota zorlaması açık mı?
  *
  * `.env.local` içinde `ENFORCE_FREE_QUOTA="false"` ile kapatılır. Amacı
- * geliştirme sırasında akışı baştan sona tekrar tekrar deneyebilmek: günde üç
- * arama, tek bir hatayı kovalarken bir saat içinde tükeniyor.
+ * geliştirme sırasında akışı baştan sona tekrar tekrar deneyebilmek: misafir
+ * katmanının TEK araması, bir hatayı kovalarken ilk denemede tükeniyor.
  *
  * ÜRETİMDE ÇALIŞMAZ — bayrak yalnızca production DIŞINDA dikkate alınır.
  * Sebep: bu sayaç, kendi anahtarını getirmeyen kullanıcıların bize çıkardığı
  * LLM ve Firecrawl maliyetini sınırlayan TEK koruma. Yanlışlıkla üretime
  * taşınan bir ortam değişkeni o korumayı sessizce kaldırırdı ve bunu ancak
- * faturada fark ederdik. Sınırı koda gömmek, o hatayı imkânsız kılıyor.
- *
- * `FREE_DAILY_SEARCHES="0"` neden aynı işi görmüyor: `dailyLimit` sıfırı
- * geçersiz sayıp varsayılana (3) düşüyor — "kapalı" ile "ayarlanmamış" aynı
- * değere çözülemez.
+ * faturada fark ederdik. Sınırların koda gömülü olması (bkz. lib/chat/tier.ts)
+ * o hatayı imkânsız kılıyor — sayıların ortam değişkeniyle ezilebildiği eski
+ * hâl, üretimde sınırı sessizce yükseltmenin açık kapısıydı.
  */
 export function isQuotaEnforced(): boolean {
   if (process.env.NODE_ENV === "production") return true;
@@ -87,13 +84,32 @@ function salt(): string {
 }
 
 /**
- * İstemciyi tanımlayan özeti üretir.
+ * Sayacın kime ait olduğunu belirleyen özeti üretir.
  *
- * Ham IP DÖNDÜRÜLMEZ ve hiçbir yere yazılmaz — çağıran taraf yalnızca bu
- * özeti görür (bkz. prisma/schema.prisma, DailyUsage).
+ * Giriş yapmış kullanıcı HESABIYLA sayılır, IP'siyle değil. Bunun iki sonucu
+ * var ve ikisi de istenen davranış:
+ *
+ *   * Kullanıcı ağ değiştirince hakkı sıfırlanmaz — hak hesabın.
+ *   * Aynı ofisten/okuldan giren iki üye birbirinin hakkını yemez; NAT
+ *     arkasındaki yüzlerce kişi tek bir IP paylaşıyor olabilir.
+ *
+ * Misafirin hesabı yok, geriye IP kalıyor. Hak ömürlük olduğu için bunun
+ * sonucu ağır: paylaşılan bir IP'nin arkasındaki HERKES tek bir misafir hakkını
+ * paylaşır ve o hak bir daha yenilenmez (bkz. lib/chat/tier.ts — bedel orada
+ * gerekçesiyle yazılı).
+ *
+ * Önek ŞART: öneksiz bir kullanıcı kimliği ile bir IP teorik olarak aynı
+ * dizeye çözülebilir ve iki farklı kişi tek sayacı paylaşırdı.
+ *
+ * Ham IP hiçbir yere YAZILMAZ; veritabanına yalnızca bu özet gider
+ * (bkz. prisma/schema.prisma, DailyUsage).
  */
-export function identityHash(clientKey: string): string {
-  return createHash("sha256").update(`${salt()}:${clientKey}`).digest("hex");
+export function quotaIdentity(input: {
+  userId: string | null;
+  clientKey: string;
+}): string {
+  const scoped = input.userId ? `user:${input.userId}` : `ip:${input.clientKey}`;
+  return createHash("sha256").update(`${salt()}:${scoped}`).digest("hex");
 }
 
 /** Bugünün tarihi (UTC), saat bileşeni sıfırlanmış. */
@@ -121,48 +137,74 @@ export interface QuotaStatus {
   enforced: boolean;
 }
 
-const UNLIMITED: QuotaStatus = {
-  used: 0,
-  limit: Number.POSITIVE_INFINITY,
-  allowed: true,
-  enforced: false,
-};
+/**
+ * Hak TAMAMEN bitti mi?
+ *
+ * `allowed` ile karıştırılmamalı. `consumeQuota` harcama anında
+ * `allowed: count <= limit` döndürüyor — yani "başlattığın arama sınır
+ * içindeydi". Bu fonksiyon farklı bir soruyu yanıtlıyor: "BİR TANE DAHA
+ * yapabilir mi?" Misafirin tek hakkını kullandığı an ilki `true`, ikincisi
+ * `true` olur; arayüzü kilitleyen ikincisidir.
+ */
+export function isExhausted(status: QuotaStatus): boolean {
+  return status.enforced && status.used >= status.limit;
+}
 
-/** Kendi anahtarını getiren kullanıcı için kota yoktur. */
-export function unlimitedQuota(): QuotaStatus {
-  return UNLIMITED;
+/** Sayaç ölçülemiyor: istek geçer, kimse kilitlenmez. */
+function unmeasured(limit: number): QuotaStatus {
+  return { used: 0, limit, allowed: true, enforced: false };
+}
+
+/** Sayacı okumadan önceki ortak kontroller; `null` "devam et" demektir. */
+function shortCircuit(limit: number): QuotaStatus | null {
+  if (!isQuotaEnforced()) {
+    warnQuotaDisabled();
+    return unmeasured(limit);
+  }
+
+  if (!process.env.DATABASE_URL) return unmeasured(limit);
+
+  return null;
 }
 
 /**
- * Bugünkü durumu okur. Sayacı ARTIRMAZ — kontrol ile harcama ayrıdır, çünkü
+ * Mevcut durumu okur. Sayacı ARTIRMAZ — kontrol ile harcama ayrıdır, çünkü
  * her mesaj bir arama başlatmıyor.
+ *
+ * @param limits Katmanın hakkı ve penceresi (bkz. lib/chat/tier.ts).
  */
-export async function readQuota(hash: string): Promise<QuotaStatus> {
-  const limit = dailyLimit();
+export async function readQuota(
+  hash: string,
+  limits: TierLimits,
+): Promise<QuotaStatus> {
+  const limit = limits.searches;
 
-  if (!isQuotaEnforced()) {
-    warnQuotaDisabled();
-    return { used: 0, limit, allowed: true, enforced: false };
-  }
-
-  if (!process.env.DATABASE_URL) {
-    return { used: 0, limit, allowed: true, enforced: false };
-  }
+  const early = shortCircuit(limit);
+  if (early) return early;
 
   try {
     const { prisma } = await import("@/lib/prisma");
 
-    const row = await prisma.dailyUsage.findUnique({
-      where: { identityHash_day: { identityHash: hash, day: today() } },
-      select: { count: true },
-    });
+    const used =
+      limits.window === "lifetime"
+        ? ((
+            await prisma.guestUsage.findUnique({
+              where: { identityHash: hash },
+              select: { count: true },
+            })
+          )?.count ?? 0)
+        : ((
+            await prisma.dailyUsage.findUnique({
+              where: { identityHash_day: { identityHash: hash, day: today() } },
+              select: { count: true },
+            })
+          )?.count ?? 0);
 
-    const used = row?.count ?? 0;
     return { used, limit, allowed: used < limit, enforced: true };
   } catch (cause) {
     // Sayaç okunamıyorsa kullanıcıyı cezalandırma; sohbet aksamasın.
     console.error("[quota] Sayaç okunamadı, kota uygulanmıyor.", cause);
-    return { used: 0, limit, allowed: true, enforced: false };
+    return unmeasured(limit);
   }
 }
 
@@ -172,42 +214,48 @@ export async function readQuota(hash: string): Promise<QuotaStatus> {
  * Artırma `ON CONFLICT DO UPDATE` ile tek turda yapılır: iki eşzamanlı istek
  * aynı satırı okuyup aynı değeri yazarsa kullanıcı bedava hak kazanırdı.
  */
-export async function consumeQuota(hash: string): Promise<QuotaStatus> {
-  const limit = dailyLimit();
+export async function consumeQuota(
+  hash: string,
+  limits: TierLimits,
+): Promise<QuotaStatus> {
+  const limit = limits.searches;
 
   /**
    * Kapalıyken sayaç ARTIRILMAZ. Yalnızca kapıyı açık bırakıp saymaya devam
-   * etseydik, bayrağı geri kapattığımız an kullanıcı gün içinde biriken tüm
-   * test aramalarını ödemiş olurdu.
+   * etseydik, bayrağı geri kapattığımız an kullanıcı biriken tüm test
+   * aramalarını ödemiş olurdu — misafirin ömürlük tek hakkında bu, hesabı
+   * kalıcı olarak yakmak demek.
    */
-  if (!isQuotaEnforced()) {
-    warnQuotaDisabled();
-    return { used: 0, limit, allowed: true, enforced: false };
-  }
-
-  if (!process.env.DATABASE_URL) {
-    return { used: 0, limit, allowed: true, enforced: false };
-  }
+  const early = shortCircuit(limit);
+  if (early) return early;
 
   try {
     const { prisma } = await import("@/lib/prisma");
-    const day = today();
 
-    const row = await prisma.dailyUsage.upsert({
-      where: { identityHash_day: { identityHash: hash, day } },
-      create: { identityHash: hash, day, count: 1 },
-      update: { count: { increment: 1 } },
-      select: { count: true },
-    });
+    const count =
+      limits.window === "lifetime"
+        ? (
+            await prisma.guestUsage.upsert({
+              where: { identityHash: hash },
+              create: { identityHash: hash, count: 1 },
+              update: { count: { increment: 1 } },
+              select: { count: true },
+            })
+          ).count
+        : (
+            await prisma.dailyUsage.upsert({
+              where: {
+                identityHash_day: { identityHash: hash, day: today() },
+              },
+              create: { identityHash: hash, day: today(), count: 1 },
+              update: { count: { increment: 1 } },
+              select: { count: true },
+            })
+          ).count;
 
-    return {
-      used: row.count,
-      limit,
-      allowed: row.count <= limit,
-      enforced: true,
-    };
+    return { used: count, limit, allowed: count <= limit, enforced: true };
   } catch (cause) {
     console.error("[quota] Sayaç artırılamadı.", cause);
-    return { used: 0, limit, allowed: true, enforced: false };
+    return unmeasured(limit);
   }
 }

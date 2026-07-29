@@ -1,3 +1,4 @@
+import { afterResponse } from "./after-response";
 import type { CatalogProduct } from "./catalog";
 
 /**
@@ -43,8 +44,8 @@ if (process.env.NODE_ENV !== "production") {
   globalForCache.biomatchSearchCache = searchCache;
 }
 
-/** Süresi geçmemiş önbellek kaydını döndürür. */
-export function readSearchCache(key: string): CatalogProduct[] | null {
+/** Süresi geçmemiş BELLEK kaydını döndürür. */
+function readMemory(key: string): CatalogProduct[] | null {
   const entry = searchCache.get(key);
   if (!entry) return null;
 
@@ -56,10 +57,83 @@ export function readSearchCache(key: string): CatalogProduct[] | null {
   return entry.products;
 }
 
-export function writeSearchCache(key: string, products: CatalogProduct[]): void {
+function writeMemory(key: string, products: CatalogProduct[]): void {
   searchCache.set(key, {
     products,
     expiresAt: Date.now() + PRODUCT_CACHE_TTL_MS,
+  });
+}
+
+/**
+ * Önbelleği okur: önce bellek, sonra veritabanı.
+ *
+ * VERİTABANI KATMANI ŞART. Bellek katmanı tek başınayken şu oluyordu: Vercel
+ * her soğuk başlangıçta belleği sıfırlıyor, aynı "kulaklık" araması yeniden
+ * Firecrawl'a gidiyor ve elimizdeki en kıt kaynak — kredi — yanıyordu. Tablo
+ * yazılıyor ama HİÇ OKUNMUYORDU; yani önbellek üretimde fiilen yoktu.
+ *
+ * Veritabanından okunan kayıt belleğe de yazılır: aynı örneğin sonraki
+ * isteklerinde tur atlanır.
+ */
+export async function readSearchCache(
+  key: string,
+): Promise<CatalogProduct[] | null> {
+  const cached = readMemory(key);
+  if (cached) return cached;
+
+  if (!process.env.DATABASE_URL) return null;
+
+  try {
+    const { prisma } = await import("@/lib/prisma");
+
+    const row = await prisma.searchCache.findUnique({
+      where: { key },
+      select: { products: true, expiresAt: true },
+    });
+
+    if (!row || row.expiresAt.getTime() < Date.now()) return null;
+
+    const products = row.products as unknown as CatalogProduct[];
+    if (!Array.isArray(products) || products.length === 0) return null;
+
+    writeMemory(key, products);
+    return products;
+  } catch (cause) {
+    // Önbellek okunamıyorsa canlı sorguya düş; sohbet aksamasın.
+    console.warn("[cache] Arama önbelleği okunamadı.", cause);
+    return null;
+  }
+}
+
+/**
+ * Önbelleğe yazar: bellek ANINDA, veritabanı "en iyi çaba".
+ *
+ * Veritabanı yazımı beklenmez (`void`): yanıt süresine eklenmesi için bir sebep
+ * yok, kaybı da yalnızca bir sonraki soğuk başlangıçta fazladan bir sorgu.
+ */
+export function writeSearchCache(key: string, products: CatalogProduct[]): void {
+  writeMemory(key, products);
+
+  if (!process.env.DATABASE_URL || products.length === 0) return;
+
+  afterResponse(async () => {
+    try {
+      const { prisma } = await import("@/lib/prisma");
+      const expiresAt = new Date(Date.now() + PRODUCT_CACHE_TTL_MS);
+
+      // Yazılan ürün sayısı sınırlı: JSONB satırı şişmesin.
+      const payload = JSON.parse(
+        JSON.stringify(products.slice(0, PERSIST_LIMIT)),
+      ) as object;
+
+      await prisma.searchCache.upsert({
+        where: { key },
+        create: { key, products: payload, expiresAt },
+        update: { products: payload, expiresAt },
+      });
+    } catch (cause) {
+      console.warn("[cache] Arama önbelleği yazılamadı.", cause);
+    }
   });
 }
 

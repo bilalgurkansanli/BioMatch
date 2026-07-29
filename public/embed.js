@@ -17,8 +17,9 @@
  * Aradaki tek bağ, panelin açılıp kapanması.
  *
  * `sandbox` niteliği BİLEREK kullanılmıyor: `allow-same-origin` olmadan
- * iframe'in `localStorage`'ı kapanır ve kullanıcının kendi API anahtarını
- * kaydetme özelliği çalışmaz. İçerik zaten bizim origin'imizden geliyor.
+ * iframe'in `localStorage`'ı kapanır ve çerez tercihi ile misafir seçimi
+ * hatırlanamaz — kullanıcı her açılışta aynı soruları görürdü. İçerik zaten
+ * bizim origin'imizden geliyor.
  * ---------------------------------------------------------------------------
  */
 (function () {

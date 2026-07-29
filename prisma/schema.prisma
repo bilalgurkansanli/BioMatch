@@ -169,25 +169,48 @@ model Message {
   @@map("messages")
 }
 
-/// Ücretsiz kullanım kotasının günlük sayacı.
+/// Misafirin ÖMÜRLÜK arama sayacı.
+///
+/// `DailyUsage`'dan farkı tek bir şey: gün bileşeni yok, dolayısıyla hiç
+/// sıfırlanmaz. Misafirin bir arama hakkı var ve o hak yenilenmiyor; devamı
+/// için giriş yapması gerekiyor (bkz. lib/chat/tier.ts).
+///
+/// Neden `DailyUsage`'a nullable bir `day` eklenmedi: Postgres'te NULL değerler
+/// birbirinden FARKLI sayılır, yani `@@unique([identityHash, day])` üzerinde
+/// upsert dedupe yapmaz ve her istek yeni satır yazardı — sayaç sessizce hiç
+/// artmazdı.
+///
+/// GİZLİLİK: burada da IP saklanmaz, yalnızca tuzlanmış SHA-256 özeti. Ancak
+/// bu satırlar 30 günlük temizlikte SİLİNMEZ (silinseydi hak yenilenirdi), yani
+/// `DailyUsage`'dan farklı olarak kalıcıdır. Satır başına ~80 bayt.
+model GuestUsage {
+  /// IP + tuz -> SHA-256 (64 haneli hex). Upsert'in doğal anahtarı.
+  identityHash String @id @map("identity_hash") @db.Char(64)
+
+  /// Bugüne kadar başlatılan ürün araması sayısı.
+  count Int @default(0)
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("guest_usage")
+}
+
+/// Giriş yapmış kullanıcının günlük sayacı.
 ///
 /// Neden ayrı tablo? Kota bellekte tutulamaz: sunucu her yeniden başladığında
 /// herkese sıfırdan hak verilirdi ve serverless'ta örnekler arasında hiç
 /// paylaşılmazdı — yani kota fiilen uygulanmazdı.
 ///
-/// GİZLİLİK: burada IP adresi SAKLANMAZ. `identityHash`, IP'nin sunucu
-/// tarafındaki bir tuzla (salt) karıştırılmış SHA-256 özetidir. Sayaç
-/// tutmak için IP'nin kendisini bilmemiz gerekmiyor; yalnızca "aynı ziyaretçi
-/// mi" sorusunu cevaplamamız yeterli. Tuz değişirse sayaçlar sıfırlanır,
-/// bu kabul edilebilir bir bedel.
-///
-/// Bu yöntem kusurludur ve öyle olduğu bilinerek seçilmiştir: aynı NAT
-/// arkasındaki kullanıcılar tek kimlik sayılır. Kesin çözüm giriş zorunluluğu
-/// olurdu; ücretsiz katman için bu bedel ağır.
+/// GİZLİLİK: burada kimlik olarak KULLANICI ID'si kullanılır, IP değil —
+/// `identityHash`, `user:<uuid>` dizesinin tuzlanmış SHA-256 özetidir. Hak
+/// hesaba ait olduğu için kullanıcı ağ değiştirince sıfırlanmaz ve paylaşılan
+/// bir IP'de başkasının hakkını yemez. Tuz değişirse sayaçlar sıfırlanır, bu
+/// kabul edilebilir bir bedel.
 model DailyUsage {
   id String @id @default(uuid(7)) @db.Uuid
 
-  /// IP + tuz -> SHA-256 (64 haneli hex). Ham IP hiçbir zaman yazılmaz.
+  /// Kullanıcı kimliği + tuz -> SHA-256 (64 haneli hex).
   identityHash String @map("identity_hash") @db.Char(64)
 
   /// Sayacın ait olduğu gün (UTC).
@@ -204,6 +227,62 @@ model DailyUsage {
   /// Eski günleri toplu temizlemek için.
   @@index([day])
   @@map("daily_usage")
+}
+
+/// Kategoriye ait TÜRETİLMİŞ bilgi: soru planı ve Akakçe kategori profili.
+///
+/// Neden veritabanında? İkisi de daha önce süreç belleğindeydi. Vercel'de her
+/// soğuk başlangıç belleği sildiği için:
+///   * plan yeniden üretiliyordu (fazladan Haiku çağrısı), üstelik
+///   * ÜRETİLEN SORULAR DEĞİŞİYORDU — aynı ürüne bakan iki kullanıcı farklı
+///     sorular görüyordu. Asıl sorun maliyet değil, bu tutarsızlıktı.
+///
+/// İki alan tek tabloda çünkü ikisi de kategori başına bir kez üretilip uzun
+/// süre yaşıyor; ayrı tablolar aynı anahtarla iki sorgu demek olurdu.
+model CategoryProfile {
+  /// Normalize kategori anahtarı (`toCategoryKey` çıktısı, örn. "kulaklik").
+  key String @id
+
+  /// Üretilmiş soru planı (CategoryPlan JSON). Henüz üretilmediyse null.
+  plan Json? @db.JsonB
+
+  /// Akakçe'nin bu kategori için kullandığı yol parçası (örn. "kulaklik").
+  /// Arama sonuçlarındaki ürün URL'lerinden çıkarılır.
+  akakceSlug String? @map("akakce_slug")
+
+  /// Akakçe kategori sayfasından okunan filtre sözlüğü:
+  ///   [{ "group": "Türü", "options": [{ "label": "Kulak İçi", "urlForm": "..." }] }]
+  akakceFilters Json? @map("akakce_filters") @db.JsonB
+
+  /// Filtre sözlüğünün tazeliği; süresi geçince kategori sayfası yeniden okunur.
+  filtersExpiresAt DateTime? @map("filters_expires_at") @db.Timestamptz(6)
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("category_profiles")
+}
+
+/// Arama sorgusunun sonucu — sayfa sayfa.
+///
+/// `ProductCache` ürünü TEKİL olarak saklıyor; bu tablo ise "şu sorgunun şu
+/// sayfası şu ürünleri döndürdü" bilgisini saklıyor. İkisi farklı sorular ve
+/// ikincisi olmadan soğuk başlayan her sunucu örneği aynı sorguyu yeniden
+/// Firecrawl'a soruyordu — elimizdeki en kıt kaynağı, kredileri yakarak.
+model SearchCache {
+  /// `cacheKey(categoryKey, query, page)` çıktısı.
+  key String @id
+
+  /// Normalize edilmiş ürünler (CatalogProduct[] JSON).
+  products Json @db.JsonB
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  /// Bu tarihten sonra kayıt bayat sayılır ve sorgu yeniden çalışır.
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
+
+  /// Bayat kayıtları toplu temizlemek için.
+  @@index([expiresAt])
+  @@map("search_cache")
 }
 
 /// Pazaryerlerinden çekilen ürün verisinin önbelleği.

@@ -30,5 +30,20 @@ export default function EmbedPage() {
    * çerçevelenebiliyor. Bir iframe içinde oturum açma düğmesi göstermek,
    * kullanıcıya hangi siteye giriş yaptığını bilmeden tıklatmak olurdu.
    */
-  return <ChatContainer initialMessages={[WELCOME_MESSAGE]} user={null} />;
+  /**
+   * Açılış ekranı da KAPALI, aynı sebeple: o ekranın işi misafirlikle giriş
+   * arasında seçtirmek, ama buradaki tek seçenek misafirlik. Seçeneği olmayan
+   * bir çatal göstermek, kullanıcıyı sohbetle arasına konmuş boş bir adımla
+   * karşılamak olurdu.
+   *
+   * Gömülü kullanıcı misafir katmanındadır ve sınırları oradan alır
+   * (bkz. lib/chat/tier.ts).
+   */
+  return (
+    <ChatContainer
+      initialMessages={[WELCOME_MESSAGE]}
+      user={null}
+      showGate={false}
+    />
+  );
 }

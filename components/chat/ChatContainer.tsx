@@ -2,23 +2,24 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { AlertTriangle, PanelLeft, RotateCcw, Sparkles } from "lucide-react";
+import { AlertTriangle, Lock, PanelLeft, RotateCcw, Sparkles } from "lucide-react";
 
 import { AuthButton, type AuthUser } from "./AuthButton";
 import { ChatSidebar } from "./ChatSidebar";
+import { useGuestMode } from "./useGuestMode";
+import { IS_AUTH_CONFIGURED, useGoogleSignIn } from "./useGoogleSignIn";
 import { useSessionHistory } from "./useSessionHistory";
+import { WelcomeGate } from "./WelcomeGate";
 
-import { API_KEY_HEADER } from "@/lib/chat/api-key";
+import { TIER_LIMITS } from "@/lib/chat/tier";
 import { cn } from "@/lib/utils";
 import type {
-  ApiKeyFailureReason,
   ChatMessage,
   ChatRequestBody,
   ChatResponseBody,
   ConversationStage,
 } from "@/types/chat";
 
-import { ApiKeyDialog, useApiKey } from "./ApiKeyDialog";
 import { ChatInput } from "./ChatInput";
 import { MessageBubble } from "./MessageBubble";
 import { QuickReplies } from "./QuickReplies";
@@ -33,6 +34,14 @@ interface ChatContainerProps {
   initialMessages: ChatMessage[];
   /** Giriş yapmış kullanıcı; anonim kullanımda null. */
   user: AuthUser | null;
+  /**
+   * Açılış ekranı (misafir / giriş çatalı) gösterilsin mi?
+   *
+   * Gömülü sürümde KAPALI: `/embed` üçüncü taraf sitelerde iframe içinde
+   * çalışıyor ve orada giriş düğmesi göstermek, kullanıcıya hangi siteye
+   * giriş yaptığını bilmeden tıklatmak olurdu (bkz. app/embed/page.tsx).
+   */
+  showGate?: boolean;
   className?: string;
 }
 
@@ -58,6 +67,7 @@ function createLocalId(): string {
 export function ChatContainer({
   initialMessages,
   user,
+  showGate = true,
   className,
 }: ChatContainerProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
@@ -66,13 +76,24 @@ export function ChatContainer({
   const [isPending, setIsPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  /** Kullanıcının kendi API anahtarı — `localStorage` üzerinden (bkz. ApiKeyDialog). */
-  const [apiKey, setApiKey] = useApiKey();
-  const [apiKeyFailure, setApiKeyFailure] =
-    useState<ApiKeyFailureReason | null>(null);
+  /**
+   * Hak doldu; yazma alanı kapalı. Sunucu her yanıtta bildiriyor
+   * (bkz. types/chat.ts, `locked`).
+   */
+  const [isLocked, setLocked] = useState(false);
+  const { isGuestAccepted, accept: acceptGuest } = useGuestMode();
+  const signInFromLock = useGoogleSignIn();
 
-  /** Önceki sohbetler — kimlikler tarayıcıda, özetler sunucudan. */
-  const { sessions, refresh, remember } = useSessionHistory();
+  /**
+   * Karakter sınırı katmandan geliyor. Burada hesaplanması bir GÖSTERİM
+   * kolaylığı; bağlayıcı olan sunucudaki aynı hesap.
+   */
+  const maxChars = user
+    ? TIER_LIMITS.member.maxMessageChars
+    : TIER_LIMITS.guest.maxMessageChars;
+
+  /** Önceki sohbetler — giriş yapılmışsa hesaptan, değilse hiç. */
+  const { sessions, refresh, remember } = useSessionHistory(user !== null);
   const [isSidebarOpen, setSidebarOpen] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -114,11 +135,7 @@ export function ChatContainer({
       try {
         const response = await fetch("/api/chat", {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            // Anahtar gövdede değil başlıkta (bkz. lib/chat/api-key.ts).
-            ...(apiKey ? { [API_KEY_HEADER]: apiKey } : {}),
-          },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             sessionId,
             message: text,
@@ -127,8 +144,18 @@ export function ChatContainer({
         });
 
         if (!response.ok) {
+          /**
+           * Sunucunun kendi açıklaması varsa O gösterilir. "HTTP 400" demek,
+           * mesajı çok uzun olduğu için reddedilen kullanıcıya neyi
+           * düzelteceğini söylemiyor.
+           */
+          const detail = (await response
+            .json()
+            .catch(() => null)) as { error?: string } | null;
+
           throw new Error(
-            `Asistana ulaşılamadı (HTTP ${response.status}). Lütfen tekrar deneyin.`,
+            detail?.error ??
+              `Asistana ulaşılamadı (HTTP ${response.status}). Lütfen tekrar deneyin.`,
           );
         }
 
@@ -137,7 +164,12 @@ export function ChatContainer({
         setSessionId(data.sessionId);
         setStage(data.stage);
         setMessages((previous) => [...previous, data.message]);
-        setApiKeyFailure(data.apiKeyFailure ?? null);
+        /**
+         * Kilit yalnızca AÇILIR, kapanmaz. Sunucu kilidi bir kez bildirdiyse
+         * hak bitmiştir; sonraki bir yanıtın alanı bilgi vermemesi (örneğin
+         * eski bir sohbet açıldığında) onu geri açmamalı.
+         */
+        if (data.locked) setLocked(true);
 
         /**
          * Oturumu geçmişe kaydet ve listeyi tazele.
@@ -163,13 +195,13 @@ export function ChatContainer({
         setIsPending(false);
       }
     },
-    [apiKey, sessionId, remember, refresh],
+    [sessionId, remember, refresh],
   );
 
   /** Kullanıcı mesajını optimistik olarak ekler, ardından yanıt ister. */
   const handleSend = useCallback(
     (text: string) => {
-      if (isPending) return;
+      if (isPending || isLocked) return;
 
       const userMessage: ChatMessage = {
         id: createLocalId(),
@@ -183,7 +215,7 @@ export function ChatContainer({
 
       void requestReply(text);
     },
-    [isPending, requestReply],
+    [isPending, isLocked, requestReply],
   );
 
   const handleRetry = useCallback(() => {
@@ -238,23 +270,39 @@ export function ChatContainer({
     setStage("GREETING");
     setMessages(initialMessages);
     setError(null);
-    setApiKeyFailure(null);
     setSidebarOpen(false);
     lastMessageRef.current = null;
-  }, [initialMessages, setApiKeyFailure]);
+    /**
+     * `isLocked` BİLEREK sıfırlanmıyor. Hak kişiye ait, sohbete değil; yeni
+     * sohbet açmak onu tazeleseydi kilit tek tıkla aşılabilen bir süs olurdu.
+     * (Sunucu zaten reddederdi — ama kullanıcıya boşuna umut vermenin âlemi
+     * yok.)
+     */
+  }, [initialMessages]);
 
   // Hızlı yanıtlar yalnızca son asistan mesajında ve bekleme yokken anlamlıdır.
   const lastMessage = messages.at(-1);
   const quickReplies =
-    !isPending && lastMessage?.role === "ASSISTANT"
+    !isPending && !isLocked && lastMessage?.role === "ASSISTANT"
       ? (lastMessage.quickReplies ?? [])
       : [];
+
+  /**
+   * Açılış ekranı yalnızca giriş YAPMAMIŞ ve henüz seçim yapmamış kullanıcıya.
+   * Giriş yapılmışsa seçim zaten yapılmış demektir.
+   */
+  const showWelcomeGate = showGate && !user && !isGuestAccepted;
+
+  if (showWelcomeGate) {
+    return <WelcomeGate onContinueAsGuest={acceptGuest} />;
+  }
 
   return (
     <div className={cn("flex h-dvh", className)}>
       <ChatSidebar
         sessions={sessions}
         activeId={sessionId}
+        isSignedIn={user !== null}
         isOpen={isSidebarOpen}
         onSelect={(id) => void handleSelectSession(id)}
         onNew={handleNewChat}
@@ -293,14 +341,6 @@ export function ChatContainer({
         <div className="flex items-center gap-3">
           <StageProgress current={stage} />
           <AuthButton user={user} />
-          <ApiKeyDialog
-            apiKey={apiKey}
-            onChange={(key) => {
-              setApiKey(key);
-              // Anahtar değişti; eski uyarı artık geçerli değil.
-              setApiKeyFailure(null);
-            }}
-          />
         </div>
       </header>
 
@@ -315,6 +355,13 @@ export function ChatContainer({
           role="log"
           aria-live="polite"
           aria-relevant="additions"
+          /**
+           * Oturum kayıtlarında sohbet metni MASKELENİR (bkz.
+           * components/analytics/Analytics.tsx). Kullanıcı buraya ne aradığını
+           * yazıyor; o metnin üçüncü bir tarafa gitmesi için hiçbir sebep yok.
+           * Öznitelik analitik kapalıyken de zararsız — kimse okumuyor.
+           */
+          data-clarity-mask="true"
         >
           {messages.map((message) => (
             <MessageBubble key={message.id} message={message} />
@@ -328,28 +375,6 @@ export function ChatContainer({
               disabled={isPending}
               onSelect={handleSend}
             />
-          ) : null}
-
-          {/*
-            Anahtar reddedildi. Sohbet kural tabanlı yola düşüp çalışmaya
-            devam ediyor — bu yüzden hata değil UYARI: yanıt geldi ama asistan
-            köreldi. Söylemezsek kullanıcı farkı anlamaz.
-          */}
-          {apiKeyFailure ? (
-            <div
-              role="status"
-              className="flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-sm"
-            >
-              <AlertTriangle
-                className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400"
-                aria-hidden
-              />
-              <p className="text-amber-800 dark:text-amber-200">
-                {apiKeyFailure === "quota"
-                  ? "API anahtarın kota sınırına takıldı. Sohbet basit modda devam ediyor — anahtarı kaldırırsan sunucunun anahtarıyla çalışır."
-                  : "API anahtarın kabul edilmedi. Sohbet basit modda devam ediyor — anahtarı kontrol edip güncelleyebilirsin."}
-              </p>
-            </div>
           ) : null}
 
           {error ? (
@@ -381,7 +406,49 @@ export function ChatContainer({
       {/* --- Giriş alanı --- */}
       <div className="border-t border-border bg-surface/80 px-4 py-3 backdrop-blur-sm sm:px-6">
         <div className="mx-auto w-full max-w-3xl">
-          <ChatInput isPending={isPending} onSend={handleSend} />
+          {/*
+            Kilit paneli giriş alanının ÜSTÜNDE: kullanıcı önce neden
+            yazamadığını, sonra yazamadığı alanı görüyor. Tersi sıralamada
+            kapalı bir kutuyla karşılaşıp sebebini aramak zorunda kalırdı.
+          */}
+          {isLocked ? (
+            <div
+              role="status"
+              className="mb-3 flex flex-col gap-3 rounded-xl border border-brand/40 bg-brand/5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="flex items-start gap-3">
+                <Lock
+                  className="mt-0.5 size-4 shrink-0 text-brand"
+                  aria-hidden
+                />
+                <p className="text-sm leading-relaxed">
+                  {user
+                    ? "Bugünlük arama hakkınız doldu. Yarın tekrar uğrayabilirsiniz."
+                    : "Daha fazla hakkınız bulunmamaktadır. Daha fazla ürüne bakmak için Google ile giriş yapınız."}
+                </p>
+              </div>
+
+              {!user && IS_AUTH_CONFIGURED ? (
+                <button
+                  type="button"
+                  onClick={signInFromLock.signIn}
+                  disabled={signInFromLock.isPending}
+                  className="shrink-0 rounded-lg bg-brand px-3 py-2 text-xs font-medium text-brand-foreground transition-colors hover:bg-brand-hover disabled:opacity-60"
+                >
+                  {signInFromLock.isPending
+                    ? "Yönlendiriliyor…"
+                    : "Google ile Giriş Yap"}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
+          <ChatInput
+            isPending={isPending}
+            maxLength={maxChars}
+            disabled={isLocked}
+            onSend={handleSend}
+          />
           {/*
             Sorumluluk notu iki ayrı şeyi söylüyor ve ikisi de gerekli:
 

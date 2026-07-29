@@ -114,6 +114,122 @@ check(
   true,
 );
 
+// ---------------------------------------------------------------------------
+// TEK KELİMELİK seçenekler — eskiden tamamen atlanıyordu
+// ---------------------------------------------------------------------------
+
+/**
+ * Klavye, açığın en net göründüğü kategori: seçenek etiketleri parantez
+ * atıldıktan sonra tek kelimeye iniyor ("Mekanik", "Membran", "Ofis",
+ * "Oyuncu"). Eski kural tek kelimeleri hiç değerlendirmediği için "ofis
+ * klavyesi" diyen kullanıcıya oyuncu klavyesi göstermeyi engelleyen HİÇBİR
+ * başlık kontrolü yoktu.
+ */
+const keyboardPlan: CategoryPlan = {
+  key: "klavye",
+  label: "klavye",
+  searchTerm: "klavye",
+  keywords: ["klavye"],
+  source: "llm",
+  questions: [
+    {
+      id: "usage",
+      prompt: "Nerede kullanacaksın?",
+      options: [
+        { label: "Ofis (sessiz, günlük yazı)", value: "office" },
+        { label: "Oyuncu (hızlı tepki, RGB)", value: "gaming" },
+        { label: "Farketmez", value: "any" },
+      ],
+    },
+    {
+      id: "switch",
+      prompt: "Tuş tipi?",
+      options: [
+        { label: "Membran (sessiz, uygun fiyat)", value: "membrane" },
+        { label: "Mekanik (net tuş hissi)", value: "mechanical" },
+        { label: "Farketmez", value: "any" },
+      ],
+    },
+  ],
+};
+
+function checkKeyboard(
+  label: string,
+  title: string,
+  answers: Record<string, string>,
+  expected: boolean,
+): void {
+  const actual = contradictsAnswers(title, keyboardPlan, answers);
+  const ok = actual === expected;
+  if (!ok) failures++;
+  console.log(
+    `  ${ok ? "✓" : "✗"} ${label.padEnd(52)}` +
+      (ok ? "" : ` beklenen=${expected} gelen=${actual}`),
+  );
+}
+
+console.log("\n=== 'Ofis' seçildi — OYUNCU klavyesi ELENMELİ ===");
+
+checkKeyboard(
+  "Corsair ... Oyuncu Klavyesi",
+  "Corsair K70 Core RGB Kablolu Mekanik Oyuncu Klavyesi",
+  { usage: "office" },
+  true,
+);
+checkKeyboard(
+  "'Oyuncu' çekimli hâli de yakalanır",
+  "Redragon Kumara K552 Oyuncu Klavyesi Türkçe Q",
+  { usage: "office" },
+  true,
+);
+
+console.log("\n=== 'Membran' seçildi — MEKANİK ELENMELİ ===");
+
+checkKeyboard(
+  "başlıkta 'Mekanik'",
+  "Logitech G413 TKL SE Kablolu Mekanik Klavye",
+  { switch: "membrane" },
+  true,
+);
+checkKeyboard(
+  "'Mekanik' çekimli hâli",
+  "Asus ROG Strix Scope Mekaniği Güçlü Klavye",
+  { switch: "membrane" },
+  true,
+);
+
+console.log("\n=== Yanlış eleme OLMAMALI ===");
+
+checkKeyboard(
+  "ofis seçildi, başlık nötr",
+  "A4 Tech KM-720 Q Kablolu Klavye",
+  { usage: "office" },
+  false,
+);
+checkKeyboard(
+  "ofis seçildi, başlıkta 'ofis' var",
+  "Logitech MX Keys Ofis Klavyesi",
+  { usage: "office" },
+  false,
+);
+checkKeyboard(
+  "oyuncu seçildi, oyuncu klavyesi kalır",
+  "Corsair K70 Core RGB Kablolu Mekanik Oyuncu Klavyesi",
+  { usage: "gaming" },
+  false,
+);
+
+/**
+ * KELİME SINIRI: "ofis" araması "profesyonel" içinde eşleşmemeli. Eşleşseydi
+ * oyuncu seçen kullanıcının önündeki profesyonel ürünler haksız yere elenirdi.
+ */
+checkKeyboard(
+  "'ofis' kelimesi başka kelimenin içinde geçmez",
+  "Razer Profesyonel Oyuncu Klavyesi",
+  { usage: "gaming" },
+  false,
+);
+
 console.log(
   failures === 0
     ? "\n✓ Tüm kontroller geçti.\n"

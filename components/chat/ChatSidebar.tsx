@@ -10,9 +10,9 @@ import { cn } from "@/lib/utils";
  * ---------------------------------------------------------------------------
  * Önceki sohbetler
  * ---------------------------------------------------------------------------
- * Liste tarayıcıdaki kimliklerden geliyor (bkz. useSessionHistory). Geçmiş
- * CİHAZA bağlı olduğu için altta bunu söyleyen bir not var — kullanıcı başka
- * tarayıcıda sohbetlerini bulamadığında bunu bir hata sanmasın.
+ * Liste hesaba bağlı (bkz. useSessionHistory): kullanıcı başka cihazdan giriş
+ * yaptığında da aynı sohbetleri görür. Misafirde liste hiç yok; yerine giriş
+ * daveti çıkar.
  * ---------------------------------------------------------------------------
  */
 
@@ -20,6 +20,14 @@ interface ChatSidebarProps {
   sessions: SessionSummary[];
   /** Şu an açık olan oturum; listede vurgulanır. */
   activeId: string | null;
+  /**
+   * Kullanıcı giriş yaptı mı?
+   *
+   * Misafire geçmiş GÖSTERİLMEZ — açılış ekranında "misafir olarak devam
+   * edersen sohbet geçmişin bulunmaz" yazıyor. Listeyi yine de göstermek o
+   * cümleyi yalan çıkarırdı.
+   */
+  isSignedIn: boolean;
   isOpen: boolean;
   onSelect: (id: string) => void;
   onNew: () => void;
@@ -49,6 +57,7 @@ function relativeTime(iso: string): string {
 export function ChatSidebar({
   sessions,
   activeId,
+  isSignedIn,
   isOpen,
   onSelect,
   onNew,
@@ -102,7 +111,12 @@ export function ChatSidebar({
         </p>
 
         <div className="flex-1 overflow-y-auto px-2 pb-2">
-          {sessions.length === 0 ? (
+          {!isSignedIn ? (
+            <p className="px-2 py-3 text-xs leading-relaxed text-muted">
+              Misafir olarak geziyorsun; sohbetlerin kaydedilmiyor. Google ile
+              giriş yaparsan konuşmaların burada birikir.
+            </p>
+          ) : sessions.length === 0 ? (
             <p className="px-2 py-3 text-xs leading-relaxed text-muted">
               Henüz sohbet yok. Bir ürün araman yeterli — sohbetler burada
               görünecek.
@@ -142,12 +156,14 @@ export function ChatSidebar({
         </div>
 
         {/*
-          İki kısıt da ÖNCEDEN söylenir. Kullanıcı sohbetini bulamayınca bunu
+          Silinme süresi ÖNCEDEN söylenir. Kullanıcı sohbetini bulamayınca bunu
           bir hata sanmamalı — bulamadığında okumak, kaybetmeden önce okumaktan
           çok daha kötü bir deneyim.
         */}
         <p className="border-t border-border px-4 py-3 text-[11px] leading-relaxed text-muted">
-          Sohbetler bu tarayıcıda saklanır, başka cihazda görünmez ve{" "}
+          {isSignedIn
+            ? "Sohbetler hesabına kaydedilir; hangi cihazdan girersen gir aynı listeyi görürsün. "
+            : "Giriş yaparsan sohbetlerin hesabına kaydedilir. "}
           <strong className="font-medium">
             {CHAT_RETENTION_DAYS} gün sonra otomatik silinir.
           </strong>
