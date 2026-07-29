@@ -23,6 +23,11 @@ import {
 } from "@/lib/chat/conversation";
 import { answerProductQuestion } from "@/lib/chat/answer";
 import { buildCategoryPlan, type CategoryPlan } from "@/lib/chat/plan";
+import {
+  inferAnswers,
+  inferredNote,
+  type InferredAnswer,
+} from "@/lib/chat/prefill";
 import { toCategoryKey } from "@/lib/chat/safety";
 import {
   consumeQuota,
@@ -32,8 +37,8 @@ import {
 } from "@/lib/chat/quota";
 import { selectProducts } from "@/lib/chat/select";
 import { getChatStore } from "@/lib/chat/session-store";
-import { limitsFor, resolveTier } from "@/lib/chat/tier";
-import { getCurrentUser } from "@/lib/supabase/server";
+import { limitsFor } from "@/lib/chat/tier";
+import { getCurrentUser, tierForUser } from "@/lib/supabase/server";
 import { toPriorityMode, understand } from "@/lib/chat/understand";
 import {
   MAX_SEARCH_DEPTH,
@@ -102,6 +107,7 @@ function requestSchema(maxChars: number) {
   return z.object({
     sessionId: z.string().min(1).nullable(),
     message: z.string().trim().min(1).max(maxChars),
+    temporary: z.boolean().optional(),
   });
 }
 
@@ -251,7 +257,7 @@ function orderBySelection(
 /**
  * Gösterim geçmişinin üst sınırı.
  *
- * Uzun bir oturumda her tur 5 kimlik ekliyor; sınırsız bırakmak JSONB satırını
+ * Uzun bir oturumda her tur 3-6 kimlik ekliyor; sınırsız bırakmak JSONB satırını
  * şişirir. En yeniler tutulur — eski turlardaki ürünlerin tekrar çıkması,
  * geçmişin sonsuza dek büyümesinden daha kabul edilebilir.
  */
@@ -289,7 +295,7 @@ export async function POST(request: Request): Promise<Response> {
    * ihmal edilebilir ve sınırın tek doğru kaynağı bu.
    */
   const user = await getCurrentUser();
-  const tier = resolveTier({ isSignedIn: user !== null });
+  const tier = tierForUser(user);
   const limits = limitsFor(tier);
 
   // --- 1. Girdi doğrulama ---------------------------------------------------
@@ -329,15 +335,21 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
-  const { sessionId, message } = parsed.data;
+  const { sessionId, message, temporary } = parsed.data;
   const store = getChatStore();
 
   try {
     // --- 2. Oturumu yükle veya oluştur -------------------------------------
     // Bilinmeyen bir sessionId geldiğinde hata vermek yerine yeni oturum
     // açıyoruz: sohbetin kopması, kimliğin kaybolmasından kötü bir deneyim.
+    /**
+     * `temporary` YALNIZCA oturum kurulurken geçerli. Var olan bir sohbeti
+     * sonradan geçiciye çevirmek, kullanıcının geçmişinde gördüğü bir satırı
+     * sessizce kaybettirmek olurdu.
+     */
     let state: ConversationState =
-      (sessionId ? await store.load(sessionId) : null) ?? (await store.create());
+      (sessionId ? await store.load(sessionId) : null) ??
+      (await store.create(temporary === true));
 
     const wasReset = isResetRequest(message);
     let reply: ChatMessage | null = null;
@@ -353,6 +365,8 @@ export async function POST(request: Request): Promise<Response> {
      */
     const hadRecommendation = state.shownIds.length > 0;
     let refinement: Refinement = "none";
+    /** İlk mesajdan çıkarılan cevaplar — yanıtta kullanıcıya bildirilir. */
+    let inferred: InferredAnswer[] = [];
     /** Kota bu turda bittiyse arayüz bunu bildirir. */
     let quotaExhausted = false;
 
@@ -485,6 +499,42 @@ export async function POST(request: Request): Promise<Response> {
         if (!reply) {
           // --- 7. Duruma uygula ------------------------------------------
           state = applyUnderstanding(state, understanding, asked, newPlan);
+
+          /**
+           * Kullanıcı cevapları zaten söylediyse o soruları sorma.
+           *
+           * "Kablosuz oyuncu mouse istiyorum" diyen birine "kablosuz mu
+           * kablolu mu?" diye sormak onu duymamak demek. Çıkarım kural
+           * tabanlı ve LLM'e gitmiyor (bkz. lib/chat/prefill.ts).
+           *
+           * SIRALAMA ÖNEMLİ: `applyUnderstanding` kategori değiştiğinde
+           * tercihleri temizliyor. Çıkarım ondan ÖNCE uygulansaydı, tam da
+           * ilk mesajda — yani en çok işe yarayacağı anda — silinirdi.
+           *
+           * Yalnızca YENİ plan kurulduğunda çalışır: sonraki turlarda
+           * kullanıcı zaten sorulara cevap veriyor, mesajını yeniden taramak
+           * verdiği cevabı ezebilirdi.
+           */
+          if (newPlan) {
+            inferred = inferAnswers(newPlan, message);
+
+            if (inferred.length > 0) {
+              console.info(
+                `[prefill] ${inferred.length} cevap çıkarıldı: ` +
+                  inferred.map((entry) => `${entry.questionId}=${entry.value}`).join(", "),
+              );
+
+              state = {
+                ...state,
+                preferences: {
+                  ...state.preferences,
+                  ...Object.fromEntries(
+                    inferred.map((entry) => [entry.questionId, entry.value]),
+                  ),
+                },
+              };
+            }
+          }
 
           refinement = understanding.refinement;
           state = applyRefinement(state, refinement, understanding.excludeBrand);
@@ -623,15 +673,16 @@ export async function POST(request: Request): Promise<Response> {
         let list = await buildList(searchDepth, SCRAPE_BUDGET_MS);
 
         /**
-         * Havuz inceldi ve kullanılmamış alternatif arama ifadesi var:
-         * bir kademe derinleş.
+         * Havuz inceldi ve henüz çekilmemiş bir arama sayfası var: bir kademe
+         * derinleş.
          *
          * Neden baştan üç sayfa çekilmiyor: ölçüm (2026-07-28) üç ardışık
-         * sorgunun host aralığıyla birlikte 10,2 sn sürdüğünü gösterdi — 6 sn'lik
-         * bütçenin çok üstü. İlk tavsiye hızlı kalmalı.
+         * sorgunun host aralığıyla birlikte 10,2 sn sürdüğünü gösterdi — 14
+         * sn'lik bütçenin neredeyse tamamı, üstelik gelen ürünlerin çoğu ilk
+         * turda hiç gösterilmeden. İlk tavsiye hızlı kalmalı.
          *
          * Genişletme İKİNCİ bir bütçe açmaz; ilk çağrının harcadığı süre
-         * düşülür. Aksi halde belgelenen 6 sn'lik sınır sessizce 12 sn olurdu.
+         * düşülür. Aksi halde belgelenen 14 sn'lik sınır sessizce 28 sn olurdu.
          *
          * Tek kademe artırılır: kullanıcıyı bir turda iki ek sayfa kadar
          * bekletmemek için. Havuz yine yetmezse sonraki tur bir kademe daha açar.
@@ -742,6 +793,24 @@ export async function POST(request: Request): Promise<Response> {
 
         reply = assistantMessage(content, { recommendations, quickReplies });
       }
+    }
+
+    /**
+     * ÇIKARIM SESSİZ KALMAZ.
+     *
+     * Atlanan her soru kullanıcıya söylenir. Sessizce atlanan bir soru, yanlış
+     * çıkarıldığında kullanıcının fark etmesinin hiçbir yolu olmadığı bir hata
+     * olurdu: liste daralır, sebebi görünmez. Söylendiğinde ise "hayır, kablolu
+     * olsun" deyip düzeltebiliyor.
+     *
+     * Yanıtın BAŞINA konuyor ve tek yerde yapılıyor — bu turda üretilen cevap
+     * ister bir soru ister doğrudan ürün listesi olsun (kullanıcı bütçesini de
+     * söylediyse hiç soru kalmayabiliyor), not her ikisinde de görünsün.
+     */
+    const note = inferredNote(inferred);
+
+    if (note && reply) {
+      reply = { ...reply, content: `${note}\n\n${reply.content}` };
     }
 
     // --- 8. Kalıcılaştır ----------------------------------------------------

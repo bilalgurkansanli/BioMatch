@@ -120,6 +120,17 @@ export interface ChatRequestBody {
   /** İlk mesajda null; sunucu yeni oturum açıp kimliğini geri döndürür. */
   sessionId: string | null;
   message: string;
+  /**
+   * "Geçici sohbet" — oturum kullanıcının geçmiş listesinde görünmez.
+   *
+   * YALNIZCA oturum kurulurken (`sessionId === null`) dikkate alınır; var olan
+   * bir sohbeti sonradan geçiciye çevirmek, kullanıcının zaten gördüğü
+   * geçmişten sessizce satır silmek olurdu.
+   *
+   * Not: bu alan "sunucuda tutulmuyor" ANLAMINA GELMEZ — bkz. types/chat.ts
+   * yorumları ve prisma/schema.prisma, `isTemporary`.
+   */
+  temporary?: boolean;
 }
 
 /** `POST /api/chat` başarılı yanıt gövdesi. */

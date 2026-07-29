@@ -4,9 +4,15 @@ import type { Marketplace } from "@/types/chat";
  * ---------------------------------------------------------------------------
  * Mock ürün kataloğu
  * ---------------------------------------------------------------------------
- * Adım 4 kapsamında pazaryeri entegrasyonları yerine sabit veri kullanılıyor.
- * Şeklen `ProductCache` modeliyle uyumludur (bkz. prisma/schema.prisma), böylece
- * gerçek scraper devreye girdiğinde bu dosya olduğu gibi çıkarılabilir.
+ * ARTIK BİRİNCİL KAYNAK DEĞİL, son çare yedeği: veri canlı olarak Akakçe'den
+ * (ya da o kapalıysa pazaryeri scraper'larından) geliyor ve hepsi başarısız
+ * olduğunda `fetchProducts` buraya düşüyor (bkz. lib/products/fetch.ts).
+ *
+ * Kapsamı yalnızca KÜRATÖRLÜ dört kategoridir. Kullanıcı başka bir ürün
+ * aradığında yedek havuz boş kalır — bu doğru davranış: uydurma ürün
+ * göstermektense "bulamadım" demek gerekir.
+ *
+ * Şeklen `ProductCache` modeliyle uyumludur (bkz. prisma/schema.prisma).
  *
  * `productUrl` alanları bilerek DERIN LINK değil, pazaryeri ARAMA sayfasıdır:
  * uydurma bir ürün kimliği 404 verirdi; arama linki ise gerçekten çalışır ve

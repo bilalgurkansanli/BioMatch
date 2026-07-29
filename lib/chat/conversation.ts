@@ -56,9 +56,13 @@ export interface ConversationState {
   /** Kullanıcının dışladığı markalar, karşılaştırma için küçük harfe çevrilmiş. */
   excludedBrands: string[];
   /**
-   * Havuzu kurarken kaç ALTERNATİF arama ifadesinin de çalıştırıldığı.
+   * Havuzu kurarken kaç EK arama SAYFASININ çekildiği.
    *
-   * 0 ile başlar (tek sorgu, hızlı). Kullanıcı daha fazla ürün isteyip havuz
+   * Mekanizma bir kez değişti: eskiden aynı ürünü farklı ifadelerle aramak
+   * denendi, ölçüm (2026-07-28) neredeyse hiç yeni ürün getirmediğini gösterdi
+   * (arama motoru eşanlamlıları aynı kümeye indiriyor) ve sayfalamaya geçildi.
+   *
+   * 0 ile başlar (tek sayfa, hızlı). Kullanıcı daha fazla ürün isteyip havuz
    * yetmediğinde bir artar ve o oturum boyunca korunur — genişletilmiş havuzu
    * her turda yeniden daraltmak, kullanıcıyı gördüğü ürünlere geri götürürdü.
    */
@@ -206,20 +210,24 @@ const CATEGORY_EXAMPLES = [
 /**
  * Cevaplanmayı bekleyen ilk soruyu döndürür; hepsi cevaplandıysa null.
  *
- * Sıra: BÜTÇE -> plana özel sorular.
+ * Sıra: plana özel sorular -> BÜTÇE.
  *
- * Bütçe EN BAŞA alındı. Eskiden en sondaydı ve pratikte sorulmuyordu: plan 4
- * soru üretiyor, kullanıcı üçüncü-dördüncüde sıkılıp "sen seç" diyor ya da
- * doğrudan ürün istiyordu; bütçe sırası hiç gelmiyordu (gözlemlendi
- * 2026-07-29). Oysa bütçe, sonucu en çok belirleyen tek girdi — hem aday
- * havuzunu daraltıyor (bkz. fetch.ts, bütçe tabanı) hem de sıralamayı
- * yönlendiriyor (score.ts, yakınlık skorlaması).
+ * Bütçe EN SONDA ve mutlaka soruluyor. Bir ara en başa alınmıştı; kullanıcı
+ * tercihi sonda olması yönünde — ürünü konuşmadan fiyat sormak, sohbeti pazarlık
+ * gibi başlatıyor.
  *
- * Önce sorulmasının ikinci faydası: kullanıcı akışı yarıda bıraksa bile
- * elimizde en değerli bilgi kalmış oluyor.
+ * "En sonda" ile "sorulmuyor" ayrı şeyler: soru buradan atlanmıyor, yalnızca
+ * kullanıcı bütçesini KENDİ söylediyse (mesajında rakam geçtiyse) ya da
+ * önemsiz olduğunu belirttiyse geçiliyor. Aşama makinesi de bu soru
+ * cevaplanana kadar tavsiyeye geçemiyor (bkz. `stageFor`), yani bütçe
+ * sorulmadan ürün listelenmesi mümkün değil.
  */
 export function pendingQuestion(state: ConversationState): PlanQuestion | null {
   if (!state.plan) return null;
+
+  for (const question of state.plan.questions) {
+    if (!state.preferences[question.id]) return question;
+  }
 
   const budgetKnown =
     state.budgetMin !== null ||
@@ -227,10 +235,6 @@ export function pendingQuestion(state: ConversationState): PlanQuestion | null {
     state.preferences[BUDGET_QUESTION.id] === "any";
 
   if (!budgetKnown) return BUDGET_QUESTION;
-
-  for (const question of state.plan.questions) {
-    if (!state.preferences[question.id]) return question;
-  }
 
   return null;
 }
@@ -612,7 +616,7 @@ export function recommendationMessage(
 
   /**
    * Baş cümle önce iyileştirme isteğine cevap verir: kullanıcı "başkalarını
-   * göster" dediyse "senin için en iyi 5 X bunlar" demek, isteğini duymamış
+   * göster" dediyse "senin için en iyi N X bunlar" demek, isteğini duymamış
    * gibi görünür. Filtre gevşetme notu varsa altına eklenir.
    */
   switch (refinement) {

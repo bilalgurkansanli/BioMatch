@@ -230,6 +230,144 @@ checkKeyboard(
   false,
 );
 
+// ---------------------------------------------------------------------------
+// titleTerms — etiket ile başlıktaki kelime FARKLI olduğunda
+// ---------------------------------------------------------------------------
+
+/**
+ * Canlıda yaşanan hata (2026-07-29): kullanıcı "daktilo gibi ses çıkaran
+ * (Blue switch)" dedi, listede RED switch klavye çıktı.
+ *
+ * Sebep: model etiketleri "Doğrusal / Taktil / Sesli" üretmişti, başlıklar ise
+ * "Red Switch" / "Blue Switch" yazıyor. İki küme hiç kesişmediği için eleme
+ * sessizce hiçbir şey yapmadı — kullanıcıya sorulup cevabı yok sayıldı.
+ *
+ * `titleTerms` bu ikisini ayırıyor: etiket kullanıcıya, terimler elemeye.
+ */
+const switchPlan: CategoryPlan = {
+  key: "mekanik-klavye",
+  label: "mekanik klavye",
+  searchTerm: "mekanik klavye",
+  keywords: ["klavye"],
+  source: "llm",
+  questions: [
+    {
+      id: "switch",
+      prompt: "Hangi switch?",
+      options: [
+        { label: "Sesli (mavi switch)", value: "blue", titleTerms: ["blue", "mavi"] },
+        { label: "Taktil (kahverengi)", value: "brown", titleTerms: ["brown", "kahverengi"] },
+        { label: "Doğrusal (kırmızı)", value: "red", titleTerms: ["red", "kırmızı"] },
+        { label: "Farketmez", value: "any", titleTerms: [] },
+      ],
+    },
+  ],
+};
+
+function checkSwitch(
+  label: string,
+  title: string,
+  answers: Record<string, string>,
+  expected: boolean,
+): void {
+  const actual = contradictsAnswers(title, switchPlan, answers);
+  const ok = actual === expected;
+  if (!ok) failures++;
+  console.log(
+    `  ${ok ? "✓" : "✗"} ${label.padEnd(52)}` +
+      (ok ? "" : ` beklenen=${expected} gelen=${actual}`),
+  );
+}
+
+console.log("\n=== 'Blue switch' seçildi — RED switch ELENMELİ ===");
+
+checkSwitch(
+  "AIGO ... Red Switch (canlıda kaçan ürün)",
+  "AIGO S99 Sky Realm Kablosuz Gaming Klavye Red Switch RGB",
+  { switch: "blue" },
+  true,
+);
+checkSwitch(
+  "Türkçe yazım: 'Kırmızı Switch'",
+  "Gamepower Kırmızı Switch Mekanik Oyuncu Klavyesi",
+  { switch: "blue" },
+  true,
+);
+checkSwitch(
+  "brown switch de elenir",
+  "TeknoKapsül GK400Y Brown Kahverengi Switch Klavye",
+  { switch: "blue" },
+  true,
+);
+
+console.log("\n=== 'Blue switch' seçildi — BLUE KALMALI ===");
+
+checkSwitch(
+  "başlıkta 'Blue Switch'",
+  "Redragon Kumara K552 Blue Switch Mekanik Klavye",
+  { switch: "blue" },
+  false,
+);
+checkSwitch(
+  "başlıkta 'Mavi Switch'",
+  "Rampage Mavi Switch RGB Mekanik Oyuncu Klavyesi",
+  { switch: "blue" },
+  false,
+);
+checkSwitch(
+  "başlık switch belirtmiyor -> karar veremeyiz",
+  "Logitech G413 TKL SE Mekanik Klavye",
+  { switch: "blue" },
+  false,
+);
+
+console.log("\n=== Ters yön ve nötr ===");
+
+checkSwitch(
+  "'Doğrusal (kırmızı)' seçildi — blue elenir",
+  "Redragon Kumara K552 Blue Switch Mekanik Klavye",
+  { switch: "red" },
+  true,
+);
+checkSwitch(
+  "'Farketmez' — hiçbir şey elenmez",
+  "AIGO S99 Kablosuz Gaming Klavye Red Switch",
+  { switch: "any" },
+  false,
+);
+
+/**
+ * `titleTerms` YOKSA eski davranış korunmalı: bu alan eklenmeden önce
+ * üretilip önbelleğe yazılmış planlar var ve onların elemesi de çalışmaya
+ * devam etmeli.
+ */
+console.log("\n=== titleTerms yoksa etikete düşülür (eski planlar) ===");
+
+const eskiPlan: CategoryPlan = {
+  ...switchPlan,
+  questions: [
+    {
+      id: "form",
+      prompt: "Hangi tip?",
+      options: [
+        { label: "Kulak üstü", value: "overear" },
+        { label: "Kulak içi", value: "inear" },
+        { label: "Farketmez", value: "any" },
+      ],
+    },
+  ],
+};
+
+const eskiSonuc = contradictsAnswers(
+  "JBL Kablosuz Kulak İçi Bluetooth Kulaklık",
+  eskiPlan,
+  { form: "overear" },
+);
+if (eskiSonuc !== true) failures++;
+console.log(
+  `  ${eskiSonuc === true ? "✓" : "✗"} ${"etiketle eleme hâlâ çalışıyor".padEnd(52)}`,
+);
+
 console.log(
   failures === 0
     ? "\n✓ Tüm kontroller geçti.\n"

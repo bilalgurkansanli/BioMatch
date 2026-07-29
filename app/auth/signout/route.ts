@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { SIGNED_OUT_PARAM } from "@/lib/auth/signed-out";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 /**
@@ -23,5 +24,7 @@ export async function POST(request: Request): Promise<Response> {
     console.warn("[auth] Çıkış sırasında hata.", cause);
   }
 
-  return NextResponse.redirect(origin, { status: 303 });
+  return NextResponse.redirect(`${origin}/?${SIGNED_OUT_PARAM}=1`, {
+    status: 303,
+  });
 }

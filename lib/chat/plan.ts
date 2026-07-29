@@ -55,7 +55,29 @@ export interface PlanQuestion {
    * Ölçüt: seçenekler ürünü tanımayan birine bir şey ifade ediyor mu?
    */
   hint?: string;
-  options: { label: string; value: string }[];
+  options: {
+    /** Butonda görünen metin — KULLANICI için. */
+    label: string;
+    value: string;
+    /**
+     * Ürün ADINDA aranacak kelimeler — ELEME için (bkz. query.ts,
+     * `contradictsAnswers`).
+     *
+     * Etiketten ayrı tutulmasının sebebi ölçülmüş bir hata: mekanik klavye
+     * switch sorusunda model, kullanıcıya anlaşılır gelsin diye "Doğrusal /
+     * Taktil / Sesli" etiketleri üretti. Ürün başlıkları ise "Red Switch",
+     * "Blue Switch" yazıyor. İki küme hiç kesişmediği için eleme HİÇ
+     * çalışmadı: kullanıcı "sesli (blue)" dedi, listede red switch klavye
+     * çıktı (gözlemlendi 2026-07-29).
+     *
+     * Tek alana iki iş yaptırmak sorunun kaynağıydı — etiketin okunur olması
+     * ile başlıkta geçmesi çoğu zaman çelişiyor. Ayrıldılar.
+     *
+     * Opsiyonel: bu alan eklenmeden önce üretilip önbelleğe yazılmış planlar
+     * var; onlarda eleme etikete düşüyor (eski davranış).
+     */
+    titleTerms?: string[];
+  }[];
 }
 
 export interface CategoryPlan {
@@ -155,6 +177,21 @@ const PlanSchema = z.object({
               value: z
                 .string()
                 .describe("Kısa İngilizce değer, yalnızca küçük harf: 'adult'."),
+              titleTerms: z
+                .array(z.string())
+                .describe(
+                  "Bu seçeneğe sahip ürünlerin ADINDA geçen kelimeler. " +
+                    "Etiketten FARKLI olabilir ve olmalı: etiket kullanıcıya " +
+                    "anlaşılır gelsin diye Türkçe, bu liste ise başlıkta " +
+                    "gerçekten yazan terimler. " +
+                    "Örn. mekanik klavye switch sorusunda etiket 'Sesli' " +
+                    "olsa bile başlıklarda 'blue' ve 'mavi' geçer -> " +
+                    "['blue', 'mavi']. Etiket 'Doğrusal' ise -> " +
+                    "['red', 'kırmızı']. " +
+                    "Etiket zaten başlıkta geçiyorsa aynısını yaz " +
+                    "('kulak üstü' -> ['kulak üstü']). " +
+                    "'Farketmez' gibi nötr seçeneklerde BOŞ dizi ver.",
+                ),
             }),
           )
           .describe("2-4 seçenek. Son seçenek genelde 'Farketmez' olur."),
@@ -169,11 +206,26 @@ const PlanSchema = z.object({
 const PLAN_PROMPT = `Görevin: verilen ürün kategorisi için alışveriş asistanının
 soracağı filtreleme sorularını üretmek.
 
-EN ÖNEMLİ ÖLÇÜT — seçenekler ÜRÜN ADINDA geçmeli:
+EN ÖNEMLİ ÖLÇÜT — her seçeneğin ÜRÜN ADINDA karşılığı olmalı:
 Sistem, kullanıcının cevabını ürün ADIYLA karşılaştırarak eleme yapıyor.
-Seçenek etiketin ürün adlarında geçen bir kelimeyse soru işe yarar; geçmiyorsa
-kullanıcı cevaplar ama hiçbir şey değişmez — bu en kötü durumdur, çünkü ona
-sorup cevabını yok saymış oluruz.
+Karşılığı yoksa kullanıcı cevaplar ama hiçbir şey değişmez — bu en kötü
+durumdur, çünkü ona sorup cevabını yok saymış oluruz.
+
+ETİKET ile titleTerms AYRI İŞLER — ikisini karıştırma:
+  label      -> kullanıcı okuyacak, Türkçe ve anlaşılır olmalı
+  titleTerms -> başlıkta GERÇEKTEN yazan kelimeler, eleme bunu kullanır
+
+Bu ayrım gerçek bir hatadan doğdu: mekanik klavye switch sorusunda
+"Doğrusal / Taktil / Sesli" etiketleri üretildi. Başlıklar ise "Red Switch",
+"Blue Switch" yazıyor. Hiç kesişmediği için eleme çalışmadı ve "sesli" diyen
+kullanıcıya red switch klavye gösterildi. Doğrusu:
+
+  label "Sesli (mavi switch)"      titleTerms ["blue", "mavi"]
+  label "Taktil (kahverengi)"      titleTerms ["brown", "kahverengi"]
+  label "Doğrusal (kırmızı)"       titleTerms ["red", "kırmızı"]
+  label "Farketmez"                titleTerms []
+
+Etiket zaten başlıkta geçiyorsa aynısını yaz: "Kulak üstü" -> ["kulak üstü"].
 
   İYİ:  "kulak üstü / kulak içi"   -> başlıklarda aynen yazıyor
         "numaralı / standart cam"  -> "Numaralı Yüzme Gözlüğü" diye geçiyor

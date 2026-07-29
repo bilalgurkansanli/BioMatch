@@ -48,7 +48,12 @@ export interface SessionTranscript {
 }
 
 export interface ChatStore {
-  create(): Promise<ConversationState>;
+  /**
+   * @param isTemporary Oturum kullanıcının geçmiş listesinde görünmesin.
+   *                    Satır yine de yazılır — "gizli", "kaydedilmiyor"
+   *                    demek değil (bkz. prisma/schema.prisma, `isTemporary`).
+   */
+  create(isTemporary?: boolean): Promise<ConversationState>;
   load(sessionId: string): Promise<ConversationState | null>;
   persist(input: PersistInput): Promise<void>;
   /**
@@ -273,6 +278,10 @@ if (process.env.NODE_ENV !== "production") {
 }
 
 const memoryStore: ChatStore = {
+  /**
+   * Bellek deposunda `isTemporary` YOK SAYILIR: bu depo yalnızca veritabanısız
+   * geliştirme içindir ve zaten hiçbir liste sorgusu çalıştırmıyor.
+   */
   async create() {
     const state = emptyState(createId());
     memorySessions.set(state.id, state);
@@ -326,7 +335,7 @@ const memoryStore: ChatStore = {
 // ---------------------------------------------------------------------------
 
 const prismaStore: ChatStore = {
-  async create() {
+  async create(isTemporary = false) {
     const { prisma } = await import("@/lib/prisma");
     const { getCurrentUser } = await import("@/lib/supabase/server");
 
@@ -338,7 +347,7 @@ const prismaStore: ChatStore = {
     const user = await getCurrentUser();
 
     const session = await prisma.chatSession.create({
-      data: { stage: "GREETING", userId: user?.id ?? null },
+      data: { stage: "GREETING", userId: user?.id ?? null, isTemporary },
       select: { id: true },
     });
 
@@ -502,7 +511,12 @@ const prismaStore: ChatStore = {
     if (!user && ids.length === 0) return [];
 
     const sessions = await prisma.chatSession.findMany({
-      where,
+      /**
+       * Geçici sohbetler listeden DÜŞER. Satır ve mesajları veritabanında
+       * duruyor; yalnızca kullanıcının geçmişinde görünmüyor
+       * (bkz. prisma/schema.prisma, `isTemporary`).
+       */
+      where: { ...where, isTemporary: false },
       select: { id: true, title: true, updatedAt: true },
       orderBy: { updatedAt: "desc" },
       // Liste zaten bu kadarını gösteriyor; sınırsız sorgu gereksiz yük.

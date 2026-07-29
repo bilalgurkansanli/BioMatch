@@ -54,7 +54,16 @@ export function ProductCard({ product, className }: ProductCardProps) {
             fill
             // Kartlar mobilde tam genişlik, tablette yarım, masaüstünde üçte bir.
             sizes="(min-width: 1024px) 300px, (min-width: 640px) 50vw, 100vw"
-            className="object-contain p-4 transition-transform duration-300 group-hover:scale-105"
+            /**
+             * `object-contain`, `object-cover` DEĞİL: ürün fotoğrafları
+             * kırpılmamalı — mouse'un kuyruğunu ya da klavyenin kenarını
+             * kesmek, kullanıcının bakmak istediği şeyi kesmek olur.
+             *
+             * Dolgu 4'ten 1'e indirildi: kaynak görseller zaten kendi beyaz
+             * kenarlarıyla geliyor, üstüne bizim boşluğumuz binince ürün
+             * kartın ortasında küçücük kalıyordu.
+             */
+            className="object-contain p-1 transition-transform duration-300 group-hover:scale-105"
             onError={() => setHasImageError(true)}
           />
         ) : (
