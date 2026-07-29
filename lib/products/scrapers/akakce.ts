@@ -50,8 +50,16 @@ const BASE = "https://www.akakce.com";
  * istek tüm bütçeyi yiyor, kullanıcıya boş liste dönüyordu — üstelik hemen
  * ardından yapılan deneme 1,4 sn'de başarılı oluyordu. Süreyi kısaltıp ikinci
  * bir hak vermek o takılmayı kullanıcıya hiç göstermiyor.
+ *
+ * 9 sn'DEN 13 sn'YE ÇIKARILDI. 9 sn, listedeki "ilk kez çekim" satırının
+ * (~10,6 sn) ALTINDAYDI — yani daha önce hiç sorulmamış her kategori ilk
+ * denemede kesin başarısız oluyordu. Üst üste üç böyle tur devre kesiciyi
+ * açıyor ve uygulama, görselleri eksik olan eski pazaryeri scraper'larına
+ * düşüyordu (gözlemlendi 2026-07-29: 5 üründen 3'ünde görsel yok, çünkü
+ * Hepsiburada kartlarının yalnızca ilk ~12'si görselini sunucuda render
+ * ediyor). Yani kısa zaman aşımının faturası boş liste değil, KÖTÜ VERİYDİ.
  */
-export const AKAKCE_ATTEMPT_MS = 9_000;
+export const AKAKCE_ATTEMPT_MS = 13_000;
 
 /**
  * İKİNCİ denemenin süresi — bilerek çok kısa.
@@ -61,11 +69,11 @@ export const AKAKCE_ATTEMPT_MS = 9_000;
  * 2026-07-28). Oysa ikinci denemenin işi ilkinden farklı — ilk deneme
  * bıraksak da Firecrawl işi sürdürüp kendi önbelleğine yazıyor
  * (`SERVER_TIMEOUT_MS`), ikinci deneme o önbellekten okuyor. Önbellek
- * okuması ~1,5 sn; 4 sn fazlasıyla yeter.
+ * okuması ~1,5 sn; 5 sn fazlasıyla yeter.
  *
- * Toplam 13 sn, `SCRAPE_BUDGET_MS`in (14 sn) altında.
+ * Toplam 18 sn, `SCRAPE_BUDGET_MS`in (20 sn) altında.
  */
-const AKAKCE_RETRY_MS = 4_000;
+const AKAKCE_RETRY_MS = 5_000;
 
 /**
  * Deneme sayısı.
@@ -74,12 +82,17 @@ const AKAKCE_RETRY_MS = 4_000;
  * önbelleğine yazıyor (bkz. firecrawl.ts — `SERVER_TIMEOUT_MS`), dolayısıyla
  * tekrar sorduğumuzda cevap saniyeler içinde geliyor.
  *
- * Deneme süresi `SCRAPE_BUDGET_MS`in (14 sn) YARISINDAN AZ olmak zorunda.
- * 9 sn'de bu şart bozuluyordu: iki deneme 18 sn ediyor, çağıranın bütçesi
- * 14 sn'de iptal ediyor ve İKİNCİ deneme hiç tamamlanamıyordu. Sonuç, tek
- * denemeli hâlden daha kötüydü — bütün bütçe yanıyor, elde hiçbir şey
- * kalmıyor ve üst üste üç turda devre kesici açılıyordu (gözlemlendi
- * 2026-07-28). 6 sn ile iki deneme 12 sn: bütçeye sığıyor.
+ * Bağlayıcı şart: iki denemenin TOPLAMI `SCRAPE_BUDGET_MS`in (14 sn) altında
+ * kalmalı. Süreler eşit tutulduğunda bu şart sağlanamıyordu — 9+9 = 18 sn,
+ * çağıranın bütçesi 14 sn'de iptal ediyor ve İKİNCİ deneme hiç
+ * tamamlanamıyordu. Sonuç tek denemeli hâlden daha kötüydü: bütün bütçe
+ * yanıyor, elde hiçbir şey kalmıyor ve üst üste üç turda devre kesici
+ * açılıyordu (gözlemlendi 2026-07-28).
+ *
+ * Çözüm süreleri kısaltmak değil AYIRMAK oldu: 9 + 4 = 13 sn (bkz.
+ * `AKAKCE_ATTEMPT_MS` ve `AKAKCE_RETRY_MS`). İkinci denemenin işi ilkinden
+ * farklı — o yalnızca Firecrawl'un önbelleğini okuyor — bu yüzden kısa süre
+ * ona yetiyor.
  */
 const AKAKCE_ATTEMPTS = 2;
 

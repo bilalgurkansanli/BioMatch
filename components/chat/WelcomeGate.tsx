@@ -1,6 +1,8 @@
 "use client";
 
-import { ArrowRight, History, Search, Sparkles } from "lucide-react";
+import { ArrowRight, History, Search } from "lucide-react";
+
+import { Logo } from "@/components/brand/Logo";
 
 import { CHAT_RETENTION_DAYS } from "@/lib/chat/retention";
 import { TIER_LIMITS } from "@/lib/chat/tier";
@@ -38,12 +40,7 @@ export function WelcomeGate({ onContinueAsGuest }: WelcomeGateProps) {
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-background px-4 py-8">
       <div className="w-full max-w-md">
         <div className="flex flex-col items-center text-center">
-          <span
-            className="flex size-12 items-center justify-center rounded-2xl bg-brand text-brand-foreground"
-            aria-hidden
-          >
-            <Sparkles className="size-6" />
-          </span>
+          <Logo size={56} />
 
           <h1 className="mt-4 text-xl font-semibold">BioMatch</h1>
           <p className="mt-1.5 text-sm leading-relaxed text-muted">

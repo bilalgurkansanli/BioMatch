@@ -58,7 +58,7 @@ export interface ProductQuery {
    *
    * Aynı tur içinde ikinci kez çağrıldığında (havuz derinleştirme) verilir:
    * her çağrı kendi tam bütçesini açsaydı bir tur iki bütçe kadar sürerdi ve
-   * belgelenen 6 sn'lik sınır sessizce 12 sn olurdu.
+   * belgelenen 14 sn'lik sınır sessizce 28 sn olurdu.
    */
   budgetMs?: number;
 }
@@ -93,14 +93,22 @@ export interface ProductQueryResult {
  *   soğuk sorgu  ~10,6 sn   (Firecrawl sayfayı kendi tarafında render ediyor)
  *   önbellekli    ~1,1 sn   (Firecrawl `maxAge` isabeti — ölçüm 2026-07-28)
  *
- * 6 sn'de kalsaydı HER YENİ kategori zaman aşımına uğrar, uygulama mock
- * kataloğa düşer ve canlı fiyat vaadi yalnızca daha önce sorulmuş
- * kategorilerde tutulurdu. 14 sn, soğuk sorguya nefes payı bırakır.
+ * 6 sn'de kalsaydı HER YENİ kategori zaman aşımına uğrar, uygulama yedek
+ * kaynaklara düşer ve canlı fiyat vaadi yalnızca daha önce sorulmuş
+ * kategorilerde tutulurdu.
+ *
+ * 14 sn'DEN 20 sn'YE ÇIKARILDI. 14 sn, Akakçe'nin iki denemesine (13+5=18 sn)
+ * yer bırakmıyordu; ilk deneme 9 sn'de kesiliyor, o da soğuk çekimin 10,6
+ * sn'sinin altında kaldığı için yeni kategoriler hep düşüyordu. Sonuç devre
+ * kesicinin açılması ve görselleri eksik olan eski scraper'lara geçilmesiydi.
+ *
+ * Üst sınır rotanın `maxDuration` değeri (30 sn): 20 sn scraping + Claude
+ * çağrıları + veritabanı yazımı buraya sığıyor.
  *
  * Bekleme yalnızca İLK sorguda: hem Firecrawl'un hem uygulamanın önbelleği
  * 6 saat, yani aynı kategorinin sonraki her sorgusu ~1 sn.
  */
-export const SCRAPE_BUDGET_MS = 14_000;
+export const SCRAPE_BUDGET_MS = 20_000;
 
 /**
  * Havuz derinleştirme çağrısına bırakılan en az süre.
@@ -673,14 +681,25 @@ async function buildPool(
     clearTimeout(timer);
   }
 
+  /**
+   * CANLI ÇEKİM BAŞARISIZSA MOCK'A DÜŞÜLMEZ.
+   *
+   * Eskiden düşülüyordu ve sonucu kötüydü: kullanıcıya uydurma ürünler GERÇEK
+   * tavsiye gibi sunuluyordu — sahte fiyat, sahte puan ("4,6 — 9,3 B yorum"),
+   * yanlış pazaryeri adı ve tıklanabilir "İncele" bağlantısı. Akakçe puan
+   * döndürmüyor bile; ekrandaki puanlar hiçbir yerde var olmayan sayılardı
+   * (gözlemlendi 2026-07-29).
+   *
+   * Boş dönmek doğru davranış: çağıran taraf zaten "kaynaklara ulaşılamadı"
+   * mesajını üretebiliyor (bkz. app/api/chat/route.ts, `sourcesFailed`).
+   * "Şu an ulaşamadım" demek, uydurma bir listeden sonsuz kez iyidir.
+   *
+   * Mock katalog YALNIZCA scraping bilerek kapatıldığında kullanılıyor
+   * (yukarıdaki `isScrapingEnabled` dalı) — o bir geliştirme tercihi, arıza
+   * değil.
+   */
   if (products.length === 0) {
-    // Hepsi başarısız ya da hiç sonuç yok: mock veriyle devam et.
-    return {
-      products: mockPool,
-      source: "mock",
-      failures,
-      marketplaces: [...new Set(mockPool.map((product) => product.marketplace))],
-    };
+    return { products: [], source: "live", failures, marketplaces: [] };
   }
 
   return {
@@ -732,26 +751,51 @@ export async function fetchProducts(
    */
   const floor = query.budgetMin === null ? budgetFloor(query.budgetMax) : null;
 
-  if (floor !== null) {
-    const nearBudget = strict.filter((product) => product.price >= floor);
+  /**
+   * Dardan genişe basamaklar. İlk basamak en sadık, son basamak en toleranslı.
+   */
+  const ladder: { products: CatalogProduct[]; relaxed: ProductQueryResult["relaxed"] }[] = [
+    {
+      products: floor === null ? [] : strict.filter((p) => p.price >= floor),
+      relaxed: "none",
+    },
+    { products: strict, relaxed: "none" },
+    // 1. gevşetme: tercihleri yok say, bütçeye sadık kal.
+    {
+      products: available.filter((product) =>
+        matchesBudget(product, query.budgetMin, query.budgetMax),
+      ),
+      relaxed: "preferences",
+    },
+    // 2. gevşetme: bütçeyi de yok say.
+    { products: available, relaxed: "budget" },
+  ];
 
-    if (nearBudget.length >= MIN_RECOMMENDATIONS) {
-      return { ...pool, products: nearBudget, relaxed: "none" };
-    }
-  }
-
-  if (strict.length > 0) {
-    return { ...pool, products: strict, relaxed: "none" };
-  }
-
-  // 1. gevşetme: tercihleri yok say, bütçeye sadık kal.
-  const budgetOnly = available.filter((product) =>
-    matchesBudget(product, query.budgetMin, query.budgetMax),
+  /**
+   * İlk YETERLİ basamak seçilir, ilk DOLU basamak değil.
+   *
+   * Eskiden `strict.length > 0` görülür görülmez dönülüyordu; elde 2 ürün
+   * varken merdivenin geri kalanı hiç denenmiyor ve kullanıcı, havuzda daha
+   * fazlası dururken 2 ürünlük liste görüyordu (gözlemlendi 2026-07-29).
+   * Oysa vaat `MIN_RECOMMENDATIONS` (3) — "en az üç" demek, "iki de olur"
+   * demek değil.
+   */
+  const enough = ladder.find(
+    (step) => step.products.length >= MIN_RECOMMENDATIONS,
   );
-  if (budgetOnly.length > 0) {
-    return { ...pool, products: budgetOnly, relaxed: "preferences" };
-  }
+  if (enough) return { ...pool, ...enough };
 
-  // 2. gevşetme: bütçeyi de yok say.
-  return { ...pool, products: available, relaxed: "budget" };
+  /**
+   * Hiçbir basamak üçe ulaşmıyorsa havuzda gerçekten o kadar ürün YOK. Bu
+   * durumda en GENİŞ dolu basamak verilir — uydurma ürünle tamamlanmaz.
+   *
+   * Gevşetme kullanıcıya bildiriliyor (bkz. `recommendationMessage`): bütçe
+   * dışına çıkıldıysa bunu söylemek şart, sessizce yapmak kullanıcının
+   * bütçesini duymamak olur.
+   */
+  const widest = [...ladder].reverse().find((step) => step.products.length > 0);
+
+  return widest
+    ? { ...pool, ...widest }
+    : { ...pool, products: [], relaxed: "none" };
 }

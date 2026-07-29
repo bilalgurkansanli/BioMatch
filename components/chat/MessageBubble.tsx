@@ -1,5 +1,6 @@
-import { Sparkles, User as UserIcon } from "lucide-react";
+import { User as UserIcon } from "lucide-react";
 
+import { Logo } from "@/components/brand/Logo";
 import { cn } from "@/lib/utils";
 import type { ChatMessage } from "@/types/chat";
 
@@ -57,14 +58,27 @@ export function MessageBubble({ message }: MessageBubbleProps) {
             "mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full",
             isUser
               ? "bg-surface-muted text-muted"
-              : "bg-brand/10 text-brand",
+              : /**
+                 * Asistan tarafında zemin YOK.
+                 *
+                 * Logo şeffaf zeminli ve kendi renklerini taşıyor; arkasına
+                 * `bg-brand/10` koymak markanın rengini ikinci bir renkle
+                 * çerçevelemek olurdu. Kullanıcı tarafında zemin kalıyor,
+                 * çünkü oradaki jenerik ikonun tek ayırt edici işareti o.
+                 */
+                "",
           )}
           aria-hidden
         >
           {isUser ? (
             <UserIcon className="size-4" />
           ) : (
-            <Sparkles className="size-4" />
+            /**
+             * Sohbetteki her asistan mesajının başında marka işareti duruyor;
+             * jenerik bir "yıldız" ikonu yerine logo, konuşanın kim olduğunu
+             * söyleyen tek görsel.
+             */
+            <Logo size={32} className="rounded-full" />
           )}
         </span>
 

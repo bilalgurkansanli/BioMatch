@@ -17,6 +17,7 @@
     "test:filter": "tsx scripts/test-filter.mts",
     "test:tier": "tsx scripts/test-tier.mts",
     "test:akfilter": "tsx scripts/test-akakce-filter.mts",
+    "test:prefill": "tsx scripts/test-prefill.mts",
     "quota:reset": "tsx scripts/reset-quota.mts",
     "scan:sources": "tsx scripts/scan-sources.mts",
     "setup:env": "node scripts/setup-env.mjs",

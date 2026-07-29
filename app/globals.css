@@ -1,52 +1,97 @@
 @import "tailwindcss";
 
 /*
+ * `dark:` varyantı işletim sistemi tercihini DEĞİL, seçilen temayı izler.
+ *
+ * Bu satır olmadan Tailwind'in varsayılanı `prefers-color-scheme` kalıyor ve
+ * tema düğmesi eklendiği anda ikisi ayrışıyor: açık temayı seçmiş ama işletim
+ * sistemi koyu olan bir kullanıcıda `dark:text-emerald-400` uygulanıyor ve o
+ * açık yeşil, beyaz kartın üstünde okunmuyordu (bkz. ProductCard.tsx).
+ * Kod tabanındaki yedi `dark:` kullanımının tamamı bu satıra bağlı.
+ *
+ * Koşul "koyu ise" değil "açık DEĞİLSE": varsayılan koyu olduğu için, JavaScript
+ * çalışmadığında `data-theme` hiç yazılmıyor ve o durumda da koyu tema geçerli.
+ * "Koyu ise" yazılsaydı sayfa koyu kalır ama `dark:` varyantları düşerdi.
+ */
+@custom-variant dark (&:where(:root:not([data-theme="light"]), :root:not([data-theme="light"]) *));
+
+/*
  * ---------------------------------------------------------------------------
- * BioMatch Tasarım Sistemi
+ * BioMatch Tasarım Sistemi — "Yeşim & Kum"
  * ---------------------------------------------------------------------------
  * Tailwind CSS v4 "CSS-first" konfigürasyon kullanır: ayrı bir tailwind.config
  * dosyası yoktur, tema doğrudan burada tanımlanır.
  *
- * 1) :root      -> ham renk değerleri (açık tema)
- * 2) @media     -> koyu tema override'ları
- * 3) @theme     -> bu değişkenleri Tailwind utility'lerine dönüştürür
- *                  (örn. --color-surface => bg-surface / text-surface)
+ * 1) :root                 -> KOYU tema (varsayılan)
+ * 2) [data-theme="light"]  -> açık tema override'ları
+ * 3) @theme                -> bu değişkenleri Tailwind utility'lerine dönüştürür
+ *                             (örn. --color-surface => bg-surface / text-surface)
+ *
+ * NEDEN `prefers-color-scheme` DEĞİL:
+ * Tema artık kullanıcının AÇIK seçimi (bkz. components/theme/ThemeToggle.tsx) ve
+ * varsayılanı koyu. İşletim sistemi tercihine bağlansaydı iki kaynak birden
+ * temayı belirlerdi ve "varsayılan koyu" sözü, açık temalı bir makinede daha ilk
+ * açılışta bozulurdu. Seçim `localStorage`'da yaşar; ilk boyamadan ÖNCE
+ * `<html data-theme>` üzerine yazılır (bkz. lib/theme.ts).
+ *
+ * KONTRAST: marka rengi iki temada AYNI DEĞİL. Koyu temadaki canlı yeşim
+ * (#2DD4A7) açık zeminde buton olarak kullanılamaz — üstündeki beyaz metin
+ * okunmaz. Açık temada koyulaştırılmış yeşim (#00875F) kullanılır; ikisi de
+ * kendi zemininde WCAG AA eşiğinin üstünde.
  * ---------------------------------------------------------------------------
  */
 
 :root {
-  /* Yüzeyler */
-  --background: #f8fafc;
-  --surface: #ffffff;
-  --surface-muted: #f1f5f9;
-  --border: #e2e8f0;
+  /*
+   * Tarayıcının kendi arayüzü de temayı bilsin: kaydırma çubuğu, form
+   * kontrolleri ve otomatik doldurma zeminleri buna göre çiziliyor. Olmadığında
+   * koyu sayfada bembeyaz bir kaydırma çubuğu kalıyor.
+   */
+  color-scheme: dark;
+
+  /* Yüzeyler — nötr gri değil, hafif yeşime çalan koyu: renk zeminden başlıyor. */
+  --background: #07100e;
+  --surface: #0d1a17;
+  --surface-muted: #14251f;
+  --border: #1e332c;
 
   /* Tipografi */
-  --foreground: #0f172a;
-  --muted: #64748b;
+  --foreground: #e8f1ed;
+  --muted: #8fa8a0;
 
   /* Marka & vurgu renkleri */
-  --brand: #4f46e5;
-  --brand-hover: #4338ca;
-  --brand-foreground: #ffffff;
-  --accent: #10b981;
+  --brand: #2dd4a7;
+  --brand-hover: #5ce3be;
+  /* Yeşim üzerinde beyaz metin okunmaz; koyu yeşim kullanılır. */
+  --brand-foreground: #04211a;
+  --accent: #f0b357;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #020617;
-    --surface: #0f172a;
-    --surface-muted: #1e293b;
-    --border: #1e293b;
+[data-theme="light"] {
+  color-scheme: light;
 
-    --foreground: #e2e8f0;
-    --muted: #94a3b8;
+  /*
+   * Zemin SICAK kum, soğuk gri değil. Paletin en ayırt edici kararı burası:
+   * aynı bileşenler #f8fafc yerine bu zeminde belirgin şekilde daha pahalı
+   * görünüyor ve koyu temadaki yeşime çalan zeminle aynı aileden kalıyor.
+   */
+  --background: #fbf8f3;
+  --surface: #ffffff;
+  --surface-muted: #f3efe7;
+  --border: #e7e0d3;
 
-    --brand: #6366f1;
-    --brand-hover: #818cf8;
-    --brand-foreground: #ffffff;
-    --accent: #34d399;
-  }
+  --foreground: #14201c;
+  --muted: #6b7c76;
+
+  --brand: #00875f;
+  --brand-hover: #006f4f;
+  --brand-foreground: #ffffff;
+  /*
+   * Amber de koyulaşır. Açık temada #f0b357 hem metin olarak okunmuyor hem de
+   * F/P çubuğunda beyaz zeminde kayboluyordu; bronza çekilmiş hâli her iki
+   * kullanımda da ayakta kalıyor (bkz. ProductCard.tsx — text-accent, bg-accent).
+   */
+  --accent: #b26a00;
 }
 
 /*
@@ -84,6 +129,32 @@ body {
   .scrollbar-thin {
     scrollbar-width: thin;
     scrollbar-color: var(--border) transparent;
+  }
+
+  /*
+    Kenar çubuğu genişliği — masaüstü.
+
+    Neden yardımcı sınıf DEĞİL: `w-72` ile `md:w-16` birlikte kullanıldığında
+    ikisi de `width` yazıyor, ikisi de tek sınıflık seçici ve medya sorgusu
+    özgüllük eklemiyor. Sonuç sıralamaya kalıyordu ve sınıf DOM'da göründüğü
+    hâlde hiçbir etkisi olmuyordu — teşhisi en zor hata türü (gözlemlendi
+    2026-07-29).
+
+    Öznitelik seçicisi sınıftan daha özgül olduğu için bu kural her durumda
+    kazanıyor. Geçiş de burada tanımlı, böylece daraltma animasyonu sınıf
+    değişiminden bağımsız çalışıyor.
+  */
+  /* Mobil: çubuk çekmece olarak açılıyor, daima geniş. */
+  aside[data-sidebar] {
+    width: 18rem;
+    transition: width 300ms ease-out;
+  }
+
+  /* Masaüstü: daraltma yalnızca burada anlamlı. */
+  @media (min-width: 768px) {
+    aside[data-sidebar="collapsed"] {
+      width: 4rem;
+    }
   }
 }
 

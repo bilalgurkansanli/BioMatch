@@ -74,6 +74,8 @@ export function useGuestMode(): {
   /** Kullanıcı daha önce "misafir olarak devam et" dedi mi? */
   isGuestAccepted: boolean;
   accept: () => void;
+  /** Tercihi siler; açılış ekranı tekrar çıkar. */
+  reset: () => void;
 } {
   const isGuestAccepted = useSyncExternalStore(
     subscribe,
@@ -96,5 +98,22 @@ export function useGuestMode(): {
     for (const listener of listeners) listener();
   }, []);
 
-  return { isGuestAccepted, accept };
+  /**
+   * Çıkış yapıldığında çağrılır: kullanıcı hesabından çıktıysa eski "misafir
+   * olarak devam et" tercihi artık onun kararı sayılmaz — o tercihi giriş
+   * yapmadan ÖNCE vermişti. Silinmeseydi çıkış, kullanıcıyı giriş ekranına
+   * değil doğrudan misafir sohbetine düşürürdü.
+   */
+  const reset = useCallback(() => {
+    try {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Depolama kapalı; tercih zaten kalıcı değil.
+    }
+
+    snapshot = false;
+    for (const listener of listeners) listener();
+  }, []);
+
+  return { isGuestAccepted, accept, reset };
 }

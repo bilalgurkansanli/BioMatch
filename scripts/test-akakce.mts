@@ -30,6 +30,15 @@ const { firecrawlCredits, firecrawlHtml, isFirecrawlConfigured } = await import(
   "../lib/products/scrapers/firecrawl"
 );
 const { SCRAPERS } = await import("../lib/products/scrapers/index");
+/**
+ * Bütçe SABİT YAZILMAZ, kaynağından okunur.
+ *
+ * Elle yazıldığında bayatladı: değer 6 sn'den 14 sn'ye çıktıktan sonra da
+ * betik "6 sn aşıldı" uyarısı basmaya devam etti, yani sağlıklı bir çekimi
+ * arızalı gösterdi. `fetch.ts` veritabanına yalnızca dinamik import ile
+ * dokunuyor, dolayısıyla bu import bir bağlantı açmaz.
+ */
+const { SCRAPE_BUDGET_MS } = await import("../lib/products/fetch");
 
 // ---------------------------------------------------------------------------
 // Argümanlar
@@ -175,13 +184,13 @@ for (const product of products.slice(0, 10)) {
 if (elapsedMs > 0) {
   console.log(`\nSüre: ${elapsedMs} ms`);
   /**
-   * SCRAPE_BUDGET_MS 6 sn (lib/products/fetch.ts). Firecrawl bunu aşarsa
-   * sohbet turu Akakçe'yi hiç bekleyemez — bütçenin yükseltilmesi gerekir.
+   * Firecrawl tur bütçesini aşarsa sohbet turu Akakçe'yi hiç bekleyemez —
+   * bütçenin yükseltilmesi gerekir.
    */
-  if (elapsedMs > 6_000) {
+  if (elapsedMs > SCRAPE_BUDGET_MS) {
     console.log(
-      `⚠ 6 sn'lik SCRAPE_BUDGET_MS aşıldı. Bu süreyle canlı sohbette Akakçe ` +
-        `iptal edilir; bütçe yükseltilmeli.`,
+      `⚠ ${SCRAPE_BUDGET_MS / 1000} sn'lik SCRAPE_BUDGET_MS aşıldı. Bu süreyle ` +
+        `canlı sohbette Akakçe iptal edilir; bütçe yükseltilmeli.`,
     );
   }
 }

@@ -2,19 +2,26 @@
 
 Sohbet tabanlı, interaktif bir fiyat/performans karşılaştırma platformu.
 Kullanıcı ne almak istediğini yazar; asistan doğru soruları sorarak ihtiyacı
-netleştirir, F/P skoruna göre sıralama yapar ve Trendyol, Hepsiburada, Amazon TR
-linkleriyle en iyi 5 ürünü önerir.
+netleştirir, F/P skoruna göre sıralama yapar ve Türkiye'deki mağazaların
+fiyatlarını karşılaştırıp en uygun ürünleri önerir.
+
+Öneri sayısı **sabit değildir**: kullanıcı açıkça bir sayı istemediyse elde kaç
+gerçekten iyi ürün olduğuna göre 3–6 arasında değişir (bkz.
+`MIN_RECOMMENDATIONS` / `MAX_RECOMMENDATIONS` — [lib/recommendation/score.ts](lib/recommendation/score.ts)).
 
 ## Teknoloji Yığını
 
-| Katman     | Teknoloji                                       |
-| ---------- | ----------------------------------------------- |
-| Framework  | Next.js 16 (App Router), React 19, TypeScript 5 |
-| Stil       | Tailwind CSS v4 (CSS-first konfigürasyon)       |
-| Veritabanı | Supabase (Postgres) + Prisma ORM                |
-| Yapay Zeka | Anthropic Claude API (`claude-haiku-4-5`)       |
-| İkonlar    | lucide-react                                    |
-| Doğrulama  | zod                                             |
+| Katman      | Teknoloji                                                   |
+| ----------- | ----------------------------------------------------------- |
+| Framework   | Next.js 16 (App Router), React 19, TypeScript 5             |
+| Stil        | Tailwind CSS v4 (CSS-first konfigürasyon)                   |
+| Veritabanı  | Supabase (Postgres) + Prisma ORM                            |
+| Kimlik      | Supabase Auth (Google ile giriş)                            |
+| Yapay Zeka  | Anthropic Claude API (`claude-haiku-4-5`)                   |
+| Veri kaynağı| Akakçe (Firecrawl ile) — yedekte pazaryeri scraper'ları     |
+| Ölçüm       | Microsoft Clarity (yalnızca kullanıcı onay verirse)         |
+| İkonlar     | lucide-react                                                |
+| Doğrulama   | zod                                                         |
 
 ## Klasör Yapısı
 
@@ -22,14 +29,23 @@ linkleriyle en iyi 5 ürünü önerir.
 BioMatch/
 ├── app/                      # App Router
 │   ├── api/
-│   │   └── chat/             # Adım 4 — sohbet orkestrasyon rotası
+│   │   ├── chat/             # Sohbet orkestrasyon rotası
+│   │   ├── cron/cleanup/     # Saklama politikası temizliği (Vercel Cron)
+│   │   └── sessions/         # Geçmiş listesi ve tek oturumun dökümü
+│   ├── auth/                 # Google giriş callback'i ve çıkış
+│   ├── embed/                # Üçüncü taraf sitelere gömülen sohbet sayfası
 │   ├── globals.css           # Tailwind v4 tema token'ları
 │   ├── layout.tsx            # Root layout (Server Component)
 │   └── page.tsx              # Ana sayfa (Server Component)
 ├── components/
+│   ├── analytics/            # Çerez onayı ve onaya bağlı ölçüm
 │   ├── chat/
 │   │   ├── ChatContainer.tsx   # Client — tüm etkileşimli durum burada
+│   │   ├── ChatSidebar.tsx     # Client — önceki sohbetler
+│   │   ├── WelcomeGate.tsx     # Client — misafir / giriş çatalı
 │   │   ├── ChatInput.tsx       # Client — otomatik büyüyen textarea
+│   │   ├── use*.ts             # Giriş, misafir modu, geçmiş kancaları
+│   │   ├── AuthButton.tsx      # Sunum — giriş durumu
 │   │   ├── MessageBubble.tsx   # Sunum — kullanıcı / asistan / tavsiye balonu
 │   │   ├── ProductCard.tsx     # Sunum — tek ürün kartı
 │   │   ├── QuickReplies.tsx    # Sunum — hazır cevap butonları
@@ -38,17 +54,28 @@ BioMatch/
 │   └── ui/                   # Paylaşılan atomik bileşenler
 ├── lib/
 │   ├── chat/
+│   │   ├── answer.ts         # Kullanıcının sorusuna kısıtlı cevap
 │   │   ├── conversation.ts   # Durum makinesi + asistan metinleri
+│   │   ├── plan.ts           # Kategori planı: etiket, arama terimi, sorular
+│   │   ├── quota.ts          # Arama hakkı sayacı
+│   │   ├── retention.ts      # Saklama süreleri
+│   │   ├── purge.ts          # Süresi dolmuş kayıtların temizliği
+│   │   ├── safety.ts         # Metin temizleme, yasak kategori, enjeksiyon sınırı
+│   │   ├── select.ts         # Havuzdan son seçim ve gerekçeler
 │   │   ├── session-store.ts  # Prisma / bellek saklama
+│   │   ├── tier.ts           # Katman sınırları (misafir / üye)
 │   │   └── understand.ts     # NLU: Claude + kural tabanlı yedek
 │   ├── products/
-│   │   ├── scrapers/         # Pazaryeri scraper'ları (HTTP, ayrıştırma)
-│   │   ├── cache.ts          # Sorgu önbelleği + ProductCache write-through
-│   │   ├── catalog.ts        # Mock katalog (yedek) ve kategori soruları
-│   │   ├── fetch.ts          # Orkestrasyon: önbellek → canlı → mock
-│   │   └── query.ts          # Tercihlerden arama sorgusu üretimi
+│   │   ├── scrapers/           # Akakçe (Firecrawl) + pazaryeri scraper'ları
+│   │   ├── akakce-filter.ts    # Cevapları Akakçe filtre sözlüğüyle eşleştirir
+│   │   ├── cache.ts            # Sorgu önbelleği + ProductCache write-through
+│   │   ├── catalog.ts          # Mock katalog (son çare) ve kategori soruları
+│   │   ├── category-profile.ts # Kategori başına plan + Akakçe slug/filtre kaydı
+│   │   ├── after-response.ts   # Yanıt gönderildikten sonra çalışan işler
+│   │   ├── fetch.ts            # Orkestrasyon: önbellek → canlı → mock
+│   │   └── query.ts            # Tercihlerden arama sorgusu üretimi
 │   ├── recommendation/
-│   │   └── score.ts          # F/P skorlama algoritması
+│   │   └── score.ts          # F/P skorlama ve tekilleştirme
 │   ├── supabase/             # Supabase istemcileri (server / browser)
 │   ├── marketplaces.ts       # Pazaryeri etiket ve rozet meta verisi
 │   ├── prisma.ts             # Prisma Client singleton
@@ -57,9 +84,12 @@ BioMatch/
 │   ├── schema.prisma         # Veri modeli
 │   └── sql/                  # Supabase'de elle çalıştırılan SQL (trigger + RLS)
 ├── generated/prisma/         # Prisma Client (üretilir, git'e girmez)
+├── scripts/                  # Elle çalıştırılan doğrulama betikleri
+├── middleware.ts             # Supabase oturum jetonunu her istekte tazeler
+├── next.config.ts            # Güvenlik başlıkları, çerçeveleme politikası
 ├── prisma.config.ts          # Prisma 7 CLI konfigürasyonu
 ├── types/chat.ts             # Arayüz ↔ API sözleşmesi
-└── public/                   # Statik dosyalar
+└── public/                   # Statik dosyalar + embed.js
 ```
 
 ## Sohbet Arayüzü
@@ -108,7 +138,7 @@ Liste geldikten sonra sohbet bitmez. Kullanıcının listeye verdiği tepki
 
 | İstek | Ne olur |
 | ----- | ------- |
-| "Beğenmedim, başkalarını göster" | Gösterilenler elenir, sıradaki 5 ürün gelir |
+| "Beğenmedim, başkalarını göster" | Gösterilenler elenir, sıradaki ürünler gelir |
 | "Daha ucuzları göster" | Öncelik bütçeye çekilir + gösterilenler elenir |
 | "Bütçemi artırayım" | Bütçe sınırı kalkar + gösterilenler elenir |
 | "Logitech olmasın" | O marka elenir; gösterilenler korunur |
@@ -118,10 +148,11 @@ Gösterilen ürün kimlikleri oturumda (`shownIds`) tutulur — bu liste olmadan
 aynı sorgu aynı önbelleği okuyup aynı skorları üretiyor, kullanıcı beğenmediğini
 söylediği listeyi tekrar görüyordu.
 
-**Havuz derinleştirme.** Aday sayısı 5'in altına düşerse aynı sorgunun bir
-sonraki arama sayfası çekilir (`searchDepth`, en fazla 2 ek sayfa). İlk tavsiye
-her zaman tek sayfayla kalır; derinleşme yalnızca gerektiğinde ve ilk çağrıdan
-ARTAN zaman bütçesiyle yapılır, böylece turun toplam süresi 6 sn sınırında kalır.
+**Havuz derinleştirme.** Aday sayısı üst sınırın (`MAX_RECOMMENDATIONS`) altına
+düşerse aynı sorgunun bir sonraki arama sayfası çekilir (`searchDepth`, en fazla
+2 ek sayfa). İlk tavsiye her zaman tek sayfayla kalır; derinleşme yalnızca
+gerektiğinde ve ilk çağrıdan ARTAN zaman bütçesiyle yapılır, böylece turun
+toplam süresi `SCRAPE_BUDGET_MS` (14 sn) sınırında kalır.
 
 Ölçüm (2026-07-28) mekanizmayı belirledi:
 
@@ -149,6 +180,22 @@ Sınırlar **katmana** bağlıdır ve tek yerde tanımlıdır (`lib/chat/tier.ts
 | ------ | ----------- | ----- | ------------ | -------------- |
 | Misafir | 1 | `guest_usage` — **hiç sıfırlanmaz** | 200 karakter | Yok |
 | Google ile giriş | 3 | `daily_usage` — her gün (UTC) | 500 karakter | Var |
+| Yönetici | Sınırsız | Tutulmaz | 2.000 karakter | Var |
+
+**Yönetici katmanı** `ADMIN_EMAILS` ile belirlenir (virgülle ayrılmış e-posta
+adresleri). İki şart birden aranır: kullanıcı **giriş yapmış** olmalı ve
+e-postası **sağlayıcı tarafından doğrulanmış** olmalı. İkinci şart olmadan
+yetki, doğru adresi yazabilen herkese açık olurdu — Supabase projesinde
+e-posta/parola kaydı açıksa biri o adresle kaydolup adresin sahibi olduğunu hiç
+kanıtlamadan sınırsız hak alırdı.
+
+Sayısal sınırların ortam değişkeniyle ayarlanamamasıyla çelişmiyor: bu bir sayı
+değil, bir **kimlik listesi**. Yanlışlıkla taşınan bir değerin sonucu "adı
+yazılı tek hesap sınırsız çalışır" olur, "kota kalkar" değil. Kod yerine ortam
+değişkeninde olmasının sebebi ise kişisel e-posta adresinin depoya girmemesi.
+
+Yönetici katmanında sayaç **hiç yazılmaz**: sonu gelmeyen bir sayacı saymak her
+aramada boşuna bir veritabanı turu demek.
 
 Katmanı **sunucu** belirler: oturum çerezi `getUser()` ile doğrulanır. Arayüzün
 elindeki değer yalnızca gösterim içindir — istemcinin "ben üyeyim" demesi sınırı
@@ -360,11 +407,43 @@ döndürüyor ve o yola sabitlenmek kablolu modelleri sessizce listeden düşür
 
 ## Veri Kaynağı (Scraping)
 
-Ürün verisi canlı olarak pazaryerlerinden çekilir. Sıra: **sorgu önbelleği →
-canlı scraping → mock katalog**. Hepsi başarısız olsa bile uygulama çalışmaya
-devam eder.
+Ürün verisi canlı olarak çekilir. Sıra: **sorgu önbelleği → canlı çekim → mock
+katalog**. Hepsi başarısız olsa bile uygulama çalışmaya devam eder.
+
+### Hangi kaynak kullanılıyor?
+
+Birincil kaynak **Akakçe**'dir ve sayfa Firecrawl üzerinden okunur. Pazaryeri
+scraper'ları (Hepsiburada, MediaMarkt, Amazon, Trendyol) **yedektir** — Akakçe
+çalışırken hiç çağrılmazlar.
+
+İkisi **birlikte** çalıştırılmaz, sırayla denenir. Sebep kredi ve süre: Akakçe
+zaten aynı ürünü satan tüm mağazaların en ucuzunu veriyor; yanına dört pazaryeri
+daha koymak aynı bilgiyi ikinci kez toplamak olurdu, üstelik her turu bu dört
+isteğin en yavaşı kadar uzatarak.
+
+Yedeğe düşme üç durumda olur ve üçü de otomatiktir:
+
+| Durum | Nasıl anlaşılır |
+| ----- | --------------- |
+| Firecrawl anahtarı tanımlı değil | `FIRECRAWL_API_KEY` boş |
+| Firecrawl kotası bitti | 402 sonrası o anahtar 6 saat kilitlenir |
+| Akakçe üst üste sonuç döndürmedi | Devre kesici (3 başarısızlık → 10 dk) |
+
+Yedek yol **silinmedi**: Firecrawl kotası ay ortasında biterse uygulamanın ürün
+gösterebilmesinin tek yolu odur. Yedeği silmek, kotanın bittiği gün uygulamayı
+da bitirir.
+
+Kaynak seçimi tek yerde: `activeScrapers()` —
+[lib/products/scrapers/index.ts](lib/products/scrapers/index.ts).
+
+> Ürün linkleri Akakçe yolunda **Akakçe sayfasına** gider; oradan kullanıcı
+> mağazayı kendi seçer. Yedek yolda link doğrudan pazaryerine gider.
 
 ### Fiyat karşılaştırması
+
+> Aşağıdaki `otherOffers` mekanizması esas olarak **yedek yolda** devreye girer:
+> Akakçe tek satırda zaten mağazaların en ucuzunu veriyor, o kaynakta güven
+> sinyali `sellerCount` (ürünü kaç mağaza satıyor) oluyor.
 
 Uygulamanın asıl vaadi "aynı ürünü en ucuz nereden alırım". Bunun için iki şey
 gerekiyordu: **birden fazla kaynak** ve **aynı ürünü kaynaklar arasında
@@ -394,8 +473,12 @@ betik 29 Türk mağazasını tarar ve her biri için "robots.txt'ye uyarak veri
 siteler robots.txt'de aramayı yasaklayıp kategori sayfalarını serbest
 bırakıyor. MediaMarkt tam olarak böyle bulundu.
 
-| Pazaryeri | Durum | Not |
+Aşağıdaki tablo **yedek yolun** durumudur; birincil kaynak Akakçe'dir
+(bkz. "Hangi kaynak kullanılıyor?").
+
+| Kaynak | Durum | Not |
 | --------- | ----- | --- |
+| Akakçe | ✅ Birincil | Firecrawl ile okunur (sayfa istemcide render ediliyor, düz HTTP yetmiyor). Kategori sayfasından ~32 ürün; her satır ürünü **ve** onu satan mağazaların en ucuzunu temsil eder. Puan/yorum yayımlamadığı için güven sinyali mağaza sayısı |
 | Hepsiburada | ✅ Çalışıyor | Sorgu başına ~36 ürün. İlk ~12 kartın görseli sunucuda render ediliyor, kalanı istemcide — görselsizler kategori SVG'sine düşer |
 | MediaMarkt | ✅ Çalışıyor | **Kategori** sayfalarından okunur; arama yolu robots.txt'de yasak (`/*/search.html`, `/*query=`). Veri sitenin kendi `ld+json` `ItemList` yapısından gelir — ad, fiyat, puan, yorum, görsel, link tek yerde ve CSS seçicilerinden farklı olarak her derlemede değişmiyor. Sayfa başına 12 ürün, çağrı başına 2 sayfa. Yalnızca elektronik |
 | Amazon TR | ⚠️ Kararsız | Parser doğrulandı (60 karttan 57'si). Ancak agresif hız sınırlaması: ardışık sorgularda **503 "automated access"**. Kalıcı çözüm: Product Advertising API |
@@ -406,9 +489,14 @@ bırakıyor. MediaMarkt tam olarak böyle bulundu.
 - Her istekte **robots.txt** kontrol edilir; yasaklı yol çekilmez. Eşleştirme
   RFC 9309 söz dizimini uygular: `*` ve `$` jokerleri, `Allow` direktifi, en
   spesifik kuralın kazanması ve gruplanmış `User-agent` satırları.
-  `npm run test:robots` ile doğrulanır (`LIVE=1` gerçek sitelere de bakar)
-- Host başına hız sınırı (varsayılan 1,5 sn; **Amazon 4 sn**), 9 sn zaman aşımı,
-  429/5xx için tek yeniden deneme (3 sn geri çekilme)
+  `npm run test:robots` ile doğrulanır (`LIVE=1` gerçek sitelere de bakar).
+  Akakçe için de **aynen** uygulanır: sayfayı Firecrawl çekiyor ama isteği
+  isteyen biziz, sorumluluk aracıya devredilmiyor
+- Doğrudan HTTP yolunda host başına hız sınırı (varsayılan 1,5 sn; **Amazon
+  4 sn**), 9 sn zaman aşımı, 429/5xx için tek yeniden deneme (3 sn geri çekilme).
+  Firecrawl yolunda süreler ayrı: deneme başına 9 sn, ikinci deneme için 4 sn
+  (ilki bıraksa da Firecrawl işi bitirip kendi önbelleğine yazıyor, ikinci
+  deneme oradan okuyor)
 - **Devre kesici:** üst üste 3 başarısızlıkta o pazaryeri 10 dakika atlanır —
   ölü bir kaynağı beklemek sohbet yanıtını ~7 sn geciktiriyordu
 - Sonuçlar **6 saat** önbelleklenir — aynı arama tekrar scraping yapmaz

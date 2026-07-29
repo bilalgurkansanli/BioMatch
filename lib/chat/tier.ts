@@ -2,11 +2,12 @@
  * ---------------------------------------------------------------------------
  * Kullanım katmanları
  * ---------------------------------------------------------------------------
- * Kullanıcı iki katmandan birinde olur ve katman İKİ sınırı birden belirler:
+ * Kullanıcı üç katmandan birinde olur ve katman İKİ sınırı birden belirler:
  * ürün araması hakkı ve tek mesajın uzunluğu.
  *
  *   misafir  — giriş yok. TEK bir arama, günlük değil TOPLAM.
  *   üye      — Google ile giriş. Günde üç arama, geçmiş saklanır.
+ *   yönetici — `ADMIN_EMAILS` listesindeki hesap. Sınırsız arama.
  *
  * Bu dosya BİLEREK saf: hem API rotası hem tarayıcıdaki `ChatContainer`
  * buradan okuyor. Sınırların iki yerde ayrı ayrı yazılması, birini
@@ -18,7 +19,7 @@
  * ---------------------------------------------------------------------------
  */
 
-export type UserTier = "guest" | "member";
+export type UserTier = "guest" | "member" | "admin";
 
 export interface TierLimits {
   /** Ürün araması hakkı — `window` hangi süreye ait olduğunu söyler. */
@@ -72,10 +73,73 @@ export const TIER_LIMITS: Record<UserTier, TierLimits> = {
    */
   guest: { searches: 1, window: "lifetime", maxMessageChars: 200 },
   member: { searches: 3, window: "daily", maxMessageChars: 500 },
+
+  /**
+   * Yönetici — projeyi işleten hesap.
+   *
+   * `searches: Infinity` bir işaret değil, doğrudan çalışan bir değer:
+   * `isExhausted` "kullanılan >= sınır" karşılaştırmasını yapıyor ve bu hiçbir
+   * zaman doğru olmuyor. Sayaç da hiç yazılmıyor (bkz. lib/chat/quota.ts) —
+   * sonu gelmeyen bir sayacı saymak boş bir veritabanı turu demek.
+   *
+   * `window` yine de "daily": sınırsız bir hakkın penceresi anlamsız ama alanın
+   * boş kalması `readQuota`'nın hangi tabloya bakacağını belirsiz bırakırdı.
+   */
+  admin: {
+    searches: Number.POSITIVE_INFINITY,
+    window: "daily",
+    maxMessageChars: 2000,
+  },
 };
 
-export function resolveTier(input: { isSignedIn: boolean }): UserTier {
-  return input.isSignedIn ? "member" : "guest";
+/**
+ * Yönetici hesapların listesi — `ADMIN_EMAILS`, virgülle ayrılmış.
+ *
+ * NEDEN BU SEFER ORTAM DEĞİŞKENİ SERBEST:
+ * Yukarıdaki sınırların ortam değişkeniyle ezilmesi yasak, çünkü yanlışlıkla
+ * üretime taşınan bir sayı HERKESİN sınırını sessizce yükseltirdi. Buradaki
+ * risk aynı değil: bu bir SAYI değil, bir KİMLİK listesi. Yanlış taşınan bir
+ * değerin sonucu "adı yazılı olan tek hesap sınırsız çalışır" olur, "kota
+ * kalkar" değil.
+ *
+ * Kod yerine ortam değişkeni olmasının sebebi ise gizlilik: kişisel e-posta
+ * adresi depoya girmemeli.
+ *
+ * Liste boşsa hiç kimse yönetici değildir — açık başarısızlık yok, sessiz bir
+ * yetki de yok.
+ */
+function adminEmails(): string[] {
+  return (process.env.ADMIN_EMAILS ?? "")
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => entry.length > 0);
+}
+
+export function isAdminEmail(email: string | null | undefined): boolean {
+  if (!email) return false;
+  return adminEmails().includes(email.toLowerCase());
+}
+
+/**
+ * Katmanı belirler.
+ *
+ * @param emailVerified E-postanın SAĞLAYICI tarafından doğrulanmış olması şart.
+ *
+ * Bu parametre olmasaydı yönetici yetkisi "doğru adresi yazabilen herkese"
+ * açık olurdu: Supabase projesinde e-posta/parola kaydı açıksa biri
+ * `ADMIN_EMAILS` içindeki adresle kaydolup, adresin sahibi olduğunu hiç
+ * kanıtlamadan sınırsız hak alırdı. Google ile girişte alan zaten dolu geliyor,
+ * yani gerçek kullanıcı için bir sürtünme yaratmıyor.
+ */
+export function resolveTier(input: {
+  isSignedIn: boolean;
+  email?: string | null;
+  emailVerified?: boolean;
+}): UserTier {
+  if (!input.isSignedIn) return "guest";
+  if (input.emailVerified && isAdminEmail(input.email)) return "admin";
+
+  return "member";
 }
 
 export function limitsFor(tier: UserTier): TierLimits {

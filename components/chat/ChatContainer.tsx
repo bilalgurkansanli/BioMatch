@@ -2,16 +2,28 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { AlertTriangle, Lock, PanelLeft, RotateCcw, Sparkles } from "lucide-react";
+import {
+  AlertTriangle,
+  Eye,
+  EyeOff,
+  Lock,
+  PanelLeft,
+  RotateCcw,
+  SquarePen,
+} from "lucide-react";
 
-import { AuthButton, type AuthUser } from "./AuthButton";
+import type { AuthUser } from "./AuthButton";
 import { ChatSidebar } from "./ChatSidebar";
 import { useGuestMode } from "./useGuestMode";
 import { IS_AUTH_CONFIGURED, useGoogleSignIn } from "./useGoogleSignIn";
 import { useSessionHistory } from "./useSessionHistory";
+import { SettingsDialog } from "./SettingsDialog";
+import { useSidebarCollapsed } from "./useSidebarCollapsed";
 import { WelcomeGate } from "./WelcomeGate";
 
-import { TIER_LIMITS } from "@/lib/chat/tier";
+import { ThemeToggle } from "@/components/theme/ThemeToggle";
+import { SIGNED_OUT_PARAM } from "@/lib/auth/signed-out";
+import { TIER_LIMITS, type UserTier } from "@/lib/chat/tier";
 import { cn } from "@/lib/utils";
 import type {
   ChatMessage,
@@ -34,6 +46,14 @@ interface ChatContainerProps {
   initialMessages: ChatMessage[];
   /** Giriş yapmış kullanıcı; anonim kullanımda null. */
   user: AuthUser | null;
+  /**
+   * Kullanıcının katmanı — SUNUCUDA çözülür (bkz. app/page.tsx).
+   *
+   * Arayüz bunu kendi hesaplayamaz: yönetici listesi sunucu tarafındaki bir
+   * ortam değişkeninde ve orada kalmalı. Varsayılan `guest`, gömülü sürümün
+   * durumu (bkz. app/embed/page.tsx).
+   */
+  tier?: UserTier;
   /**
    * Açılış ekranı (misafir / giriş çatalı) gösterilsin mi?
    *
@@ -67,6 +87,7 @@ function createLocalId(): string {
 export function ChatContainer({
   initialMessages,
   user,
+  tier = "guest",
   showGate = true,
   className,
 }: ChatContainerProps) {
@@ -81,20 +102,63 @@ export function ChatContainer({
    * (bkz. types/chat.ts, `locked`).
    */
   const [isLocked, setLocked] = useState(false);
-  const { isGuestAccepted, accept: acceptGuest } = useGuestMode();
+  const {
+    isGuestAccepted,
+    accept: acceptGuest,
+    reset: resetGuest,
+  } = useGuestMode();
   const signInFromLock = useGoogleSignIn();
 
   /**
-   * Karakter sınırı katmandan geliyor. Burada hesaplanması bir GÖSTERİM
-   * kolaylığı; bağlayıcı olan sunucudaki aynı hesap.
+   * Çıkıştan sonra açılış ekranına dön.
+   *
+   * `/auth/signout` çıkışı yaptıktan sonra `?cikis=1` ile geri gönderiyor;
+   * eski "misafir olarak devam et" tercihini yalnızca tarayıcı silebilir
+   * (bkz. app/auth/signout/route.ts).
+   *
+   * Adres çubuğu da temizleniyor: parametre kalsaydı kullanıcı sayfayı
+   * yenilediğinde ya da bağlantıyı paylaştığında tercih tekrar silinir ve
+   * açılış ekranı sebepsiz yere geri gelirdi.
    */
-  const maxChars = user
-    ? TIER_LIMITS.member.maxMessageChars
-    : TIER_LIMITS.guest.maxMessageChars;
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get(SIGNED_OUT_PARAM) !== "1") return;
+
+    resetGuest();
+
+    url.searchParams.delete(SIGNED_OUT_PARAM);
+    window.history.replaceState(null, "", url.pathname + url.search);
+  }, [resetGuest]);
+
+  /**
+   * Karakter sınırı katmandan geliyor. Burada okunması bir GÖSTERİM kolaylığı;
+   * bağlayıcı olan sunucudaki aynı hesap (bkz. app/api/chat/route.ts).
+   *
+   * Katman artık PROP olarak geliyor, "user varsa üye" diye tahmin edilmiyor:
+   * o tahmin yönetici katmanını göremediği için sınırı olduğundan düşük
+   * gösteriyordu.
+   */
+  const maxChars = TIER_LIMITS[tier].maxMessageChars;
 
   /** Önceki sohbetler — giriş yapılmışsa hesaptan, değilse hiç. */
   const { sessions, refresh, remember } = useSessionHistory(user !== null);
+
+  /** Mobil çekmece. Masaüstünde kullanılmaz; orada çubuk akışın parçası. */
   const [isSidebarOpen, setSidebarOpen] = useState(false);
+
+  /** Masaüstü daraltması; tercih tarayıcıda saklanıyor. */
+  const { isCollapsed, toggle: toggleCollapse } = useSidebarCollapsed();
+
+  const [isSettingsOpen, setSettingsOpen] = useState(false);
+
+  /**
+   * Geçici sohbet — oturum geçmiş listesinde görünmez.
+   *
+   * Tercih KALICI DEĞİL: sayfa yenilenince kapalıya döner. Kasıtlı — kullanıcı
+   * geçici modu bir sohbet için açıyor, kalıcı bir ayar olarak değil; unutulup
+   * açık kalması, sonraki sohbetlerin sessizce geçmişten düşmesi demek olurdu.
+   */
+  const [isTemporary, setTemporary] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -139,6 +203,11 @@ export function ChatContainer({
           body: JSON.stringify({
             sessionId,
             message: text,
+            /**
+             * Yalnızca oturum kurulurken anlamlı; sunucu da bunu böyle
+             * uyguluyor (bkz. app/api/chat/route.ts).
+             */
+            ...(isTemporary ? { temporary: true } : {}),
           } satisfies ChatRequestBody),
           signal: controller.signal,
         });
@@ -178,8 +247,15 @@ export function ChatContainer({
          * ve "az önce" damgası her turda değişiyor. `remember` aynı kimliği
          * tekrar yazmıyor.
          */
-        remember(data.sessionId);
-        void refresh();
+        /**
+         * Geçici sohbetin kimliği tarayıcıya YAZILMAZ. Sunucu zaten listeden
+         * düşürüyor; kimliği burada tutmak, giriş yapıldığında o sohbetin
+         * "anonim dönemden kalan" yoldan listeye sızması demek olurdu.
+         */
+        if (!isTemporary) {
+          remember(data.sessionId);
+          void refresh();
+        }
       } catch (cause) {
         // İptal edilen istek hata değildir; sessizce çık.
         if (cause instanceof DOMException && cause.name === "AbortError") {
@@ -195,7 +271,7 @@ export function ChatContainer({
         setIsPending(false);
       }
     },
-    [sessionId, remember, refresh],
+    [sessionId, isTemporary, remember, refresh],
   );
 
   /** Kullanıcı mesajını optimistik olarak ekler, ardından yanıt ister. */
@@ -302,47 +378,122 @@ export function ChatContainer({
       <ChatSidebar
         sessions={sessions}
         activeId={sessionId}
-        isSignedIn={user !== null}
+        user={user}
         isOpen={isSidebarOpen}
+        isCollapsed={isCollapsed}
         onSelect={(id) => void handleSelectSession(id)}
         onNew={handleNewChat}
         onClose={() => setSidebarOpen(false)}
+        onToggleCollapse={toggleCollapse}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+
+      <SettingsDialog
+        user={user}
+        isOpen={isSettingsOpen}
+        onClose={() => setSettingsOpen(false)}
       />
 
       {/* `min-w-0`: uzun ürün adları esnek sütunu taşırmasın. */}
       <div className="flex min-w-0 flex-1 flex-col">
       {/* --- Başlık --- */}
-      <header className="flex items-center justify-between gap-3 border-b border-border bg-surface/80 px-4 py-3 backdrop-blur-sm sm:px-6">
-        <div className="flex items-center gap-2.5">
-          {/* Kenar çubuğu masaüstünde hep açık; bu düğme yalnızca mobilde. */}
+      {/*
+        Başlık SADELEŞTİ. Marka ve hesap kenar çubuğuna taşındığı için burada
+        yalnızca üç şey kaldı: mobilde menüyü açan düğme, akışın hangi
+        aşamasında olduğumuz ve iki ikon.
+
+        `h-14` kenar çubuğunun başlık yüksekliğiyle AYNI — ikisi farklı olsaydı
+        logo ile sohbet başlığı aynı hizada durmaz, arayüz eğri görünürdü.
+      */}
+      <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface/80 px-3 backdrop-blur-sm sm:px-4">
+        <div className="flex min-w-0 items-center gap-2">
+          {/* Yalnızca mobilde: çekmeceyi açar. */}
           <button
             type="button"
             onClick={() => setSidebarOpen(true)}
-            aria-label="Önceki sohbetler"
-            className="-ml-1 rounded-lg p-2 text-muted transition-colors hover:bg-background md:hidden"
+            aria-label="Sohbetleri aç"
+            className="rounded-lg p-2 text-muted transition-colors hover:bg-surface-muted hover:text-foreground md:hidden"
           >
             <PanelLeft className="size-4" aria-hidden />
           </button>
 
-          <span
-            className="flex size-8 items-center justify-center rounded-xl bg-brand text-brand-foreground"
-            aria-hidden
-          >
-            <Sparkles className="size-4" />
+          {/*
+            Marka adı YALNIZCA mobilde. Masaüstünde kenar çubuğunun tepesinde
+            zaten duruyor; iki kez yazmak aynı bilgiyi iki kez kaplamak olurdu.
+          */}
+          <span className="truncate text-sm font-semibold md:hidden">
+            BioMatch
           </span>
-          <div className="flex flex-col leading-tight">
-            <span className="text-sm font-semibold">BioMatch</span>
-            <span className="text-[11px] text-muted">
-              Alışveriş asistanın
-            </span>
+
+          <div className="hidden md:block">
+            <StageProgress current={stage} />
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
-          <StageProgress current={stage} />
-          <AuthButton user={user} />
+        <div className="flex shrink-0 items-center gap-1">
+          {/*
+            GEÇİCİ SOHBET.
+
+            Etiket "geçici" ama vaat DAR ve başlıkta (`title`) açıkça yazıyor:
+            sohbet geçmiş listende görünmez — sunucudan silinmez. Bu ayrım
+            şart. "Geçici" kelimesi bu tür uygulamalarda yaygın olarak
+            "hiç saklanmıyor" anlamında kullanılıyor; sakladığımız bir şeyi
+            öyle adlandırıp susmak kullanıcıyı yanıltmak olurdu.
+
+            Yalnızca sohbet BAŞLAMADAN önce değiştirilebilir: sunucu bayrağı
+            oturum kurulurken okuyor, sonradan basmak sessizce hiçbir şey
+            yapmazdı.
+          */}
+          <button
+            type="button"
+            onClick={() => setTemporary((previous) => !previous)}
+            disabled={sessionId !== null}
+            aria-pressed={isTemporary}
+            title={
+              sessionId !== null
+                ? "Geçici sohbet yalnızca yeni bir sohbet başlatmadan önce açılabilir"
+                : "Geçici sohbet: geçmiş listende görünmez. Sunucuda saklanmaya devam eder."
+            }
+            className={cn(
+              "flex items-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium transition-colors",
+              "disabled:cursor-not-allowed disabled:opacity-40",
+              isTemporary
+                ? "bg-brand/10 text-brand"
+                : "text-muted hover:bg-surface-muted hover:text-foreground",
+            )}
+          >
+            {isTemporary ? (
+              <EyeOff className="size-4" aria-hidden />
+            ) : (
+              <Eye className="size-4" aria-hidden />
+            )}
+            <span className="hidden sm:inline">Geçici sohbet</span>
+          </button>
+
+          {/*
+            Yeni sohbet BAŞLIKTA da var ve bu bilinçli bir tekrar: mobilde
+            kenar çubuğu kapalı geliyor, oradaki düğmeye ulaşmak için önce
+            çekmeceyi açmak gerekirdi. En sık yapılan eylem iki tık uzakta
+            olmamalı.
+          */}
+          <button
+            type="button"
+            onClick={handleNewChat}
+            aria-label="Yeni sohbet"
+            title="Yeni sohbet"
+            className="rounded-lg p-2 text-muted transition-colors hover:bg-surface-muted hover:text-foreground md:hidden"
+          >
+            <SquarePen className="size-4" aria-hidden />
+          </button>
+
+          <ThemeToggle className="rounded-lg p-2 text-muted transition-colors hover:bg-surface-muted hover:text-foreground" />
         </div>
       </header>
+
+      {/* Aşama göstergesi mobilde başlığa sığmıyor; kendi satırına iniyor. */}
+      <div className="flex justify-center border-b border-border bg-surface/40 px-3 py-1.5 md:hidden">
+        <StageProgress current={stage} />
+      </div>
 
       {/* --- Mesaj akışı --- */}
       <div
@@ -404,7 +555,17 @@ export function ChatContainer({
       </div>
 
       {/* --- Giriş alanı --- */}
-      <div className="border-t border-border bg-surface/80 px-4 py-3 backdrop-blur-sm sm:px-6">
+      {/*
+        Giriş alanının ÇUBUĞU KALDIRILDI: üst çizgi, zemin ve bulanıklık yok.
+        Artık sayfayı yatay olarak bölen bir şerit değil, akışın altında duran
+        serbest bir kutu — kabuk daha sakin görünüyor.
+
+        Güvenli, çünkü çakışma yok: bu blok esnek sütunun son satırı, mesaj
+        akışı ise `flex-1`. Kutu içeriğin üstüne binmiyor, dolayısıyla arkasını
+        kapatacak bir zemine de ihtiyaç duymuyor. Konumu yine sabit; yalnızca
+        görsel kabuğu gitti.
+      */}
+      <div className="shrink-0 px-4 pb-3 pt-2 sm:px-6">
         <div className="mx-auto w-full max-w-3xl">
           {/*
             Kilit paneli giriş alanının ÜSTÜNDE: kullanıcı önce neden

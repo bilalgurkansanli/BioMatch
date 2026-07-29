@@ -46,7 +46,9 @@ enum ConversationStage {
   PRODUCT_TYPE
   /// Filtreleme soruları: kullanım amacı, bütçe, öncelik.
   PRIORITIES
-  /// Ürünler çekildi, F/P skoru hesaplandı, ilk 3 öneri sunuldu.
+  /// Ürünler çekildi, F/P skoru hesaplandı ve öneri listesi sunuldu. Liste
+  /// uzunluğu sabit değil: kullanıcı bir sayı istemediyse elde kaç iyi ürün
+  /// olduğuna göre değişir (bkz. lib/recommendation/score.ts).
   RECOMMENDATION
   /// Kullanıcı sonucu aldı; oturum arşivlenebilir.
   COMPLETED
@@ -107,6 +109,17 @@ model ChatSession {
 
   /// İlk kullanıcı mesajından üretilen kısa başlık (geçmiş listesinde gösterilir).
   title String?
+
+  /// "Geçici sohbet" — kullanıcının geçmiş listesinde GÖRÜNMEZ.
+  ///
+  /// DİKKAT, bu alan "kaydedilmiyor" demek DEĞİL: satır burada, mesajlarıyla
+  /// birlikte duruyor ve yönetici Supabase'den okuyabiliyor. Yalnızca liste
+  /// sorgusundan düşüyor (bkz. lib/chat/session-store.ts, `summaries`).
+  ///
+  /// Arayüz bunu kullanıcıya AÇIKÇA söylemek zorunda. "Geçici" kelimesi
+  /// yaygın olarak "sunucuda tutulmuyor" anlamında kullanılıyor; sakladığımız
+  /// bir şeyi öyle adlandırıp susmak kullanıcıyı yanıltmak olurdu.
+  isTemporary Boolean @default(false) @map("is_temporary")
 
   /// Durum makinesinin bulunduğu aşama.
   stage ConversationStage @default(GREETING)

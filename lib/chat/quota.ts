@@ -157,6 +157,15 @@ function unmeasured(limit: number): QuotaStatus {
 
 /** Sayacı okumadan önceki ortak kontroller; `null` "devam et" demektir. */
 function shortCircuit(limit: number): QuotaStatus | null {
+  /**
+   * Sınırsız katmanda (yönetici) sayaç HİÇ tutulmaz.
+   *
+   * Tutulsaydı her arama bir veritabanı turu harcardı ve karşılığında hiçbir
+   * karara girmeyen bir sayı üretirdi — `used >= Infinity` hiçbir zaman doğru
+   * olmuyor.
+   */
+  if (!Number.isFinite(limit)) return unmeasured(limit);
+
   if (!isQuotaEnforced()) {
     warnQuotaDisabled();
     return unmeasured(limit);

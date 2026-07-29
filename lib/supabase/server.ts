@@ -3,6 +3,8 @@ import "server-only";
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 
+import { resolveTier, type UserTier } from "@/lib/chat/tier";
+
 /**
  * ---------------------------------------------------------------------------
  * Supabase — sunucu istemcisi
@@ -65,4 +67,25 @@ export async function getCurrentUser() {
     // Auth yapılandırılmamışsa ya da erişilemiyorsa sohbet anonim devam eder.
     return null;
   }
+}
+
+/**
+ * Supabase kullanıcısını katmana çevirir.
+ *
+ * Tek bir yerde durmasının sebebi: hem API rotası hem ana sayfa aynı kararı
+ * veriyor ve ikisi ayrışırsa arayüz kullanıcıya yanlış sınırı gösterir.
+ * Özellikle `email_confirmed_at` kontrolü — yönetici yetkisinin tek koruması —
+ * iki yere ayrı yazıldığında birinde unutulmaya açık.
+ */
+export function tierForUser(
+  user: {
+    email?: string | null;
+    email_confirmed_at?: string | null;
+  } | null,
+): UserTier {
+  return resolveTier({
+    isSignedIn: user !== null,
+    email: user?.email ?? null,
+    emailVerified: Boolean(user?.email_confirmed_at),
+  });
 }
