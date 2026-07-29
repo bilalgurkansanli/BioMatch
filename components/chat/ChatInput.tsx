@@ -23,6 +23,26 @@ interface ChatInputProps {
 const MAX_HEIGHT_PX = 160;
 
 /**
+ * Kapalı ve açık hâldeki EN AZ metin alanı yüksekliği.
+ *
+ * Kutu bu iki değer arasında büyüyüp küçülüyor. Yükseklik FORMA yazılmıyor,
+ * yalnızca metin alanına: form esnek bir sütun, boyu içeriğinden geliyor.
+ *
+ * Önceki denemede yükseklik forma inline yazılmıştı ve tarayıcı uygulamıyordu
+ * (stil DOM'da `204px`, hesaplanan `48px`). Doğal akışa bırakmak o riski
+ * tamamen kaldırıyor: animasyonu tek bir eleman sürüyor, üstündekiler
+ * kendiliğinden yer açıyor — kutu da yukarı doğru büyüyor.
+ */
+const COLLAPSED_TEXTAREA_PX = 24;
+const EXPANDED_TEXTAREA_PX = 72;
+
+/**
+ * Yay hissi veren geçiş. Sonundaki hafif taşma kutuya "yerine oturdu" hissi
+ * veriyor; düz `ease-out` ile aynı süre mekanik duruyordu.
+ */
+const SPRING = "cubic-bezier(0.175, 0.885, 0.32, 1.275)";
+
+/**
  * Sayaç, sınıra bu kadar kalınca görünür.
  *
  * Sürekli göstermek gereksiz bir gürültü: kimse 200 karakterin 40'ıncısında
@@ -47,7 +67,20 @@ export function ChatInput({
   onSend,
 }: ChatInputProps) {
   const [value, setValue] = useState("");
+  const [isFocused, setFocused] = useState(false);
+
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+
+  const hasValue = value.trim().length > 0;
+
+  /**
+   * Kutu açık mı? TÜRETİLMİŞ değer, ayrı bir state değil.
+   *
+   * Efektle senkronlayan bir kurgu hem fazladan render turu hem de bir kare
+   * gecikme üretiyordu: metin görünüyor ama kutu hâlâ kapalı.
+   */
+  const isOpen = (isFocused || hasValue) && !disabled;
 
   /**
    * Textarea'yı içeriğe göre büyüt/küçült.
@@ -58,12 +91,37 @@ export function ChatInput({
     const textarea = textareaRef.current;
     if (!textarea) return;
 
-    // Önce sıfırla, yoksa scrollHeight küçülmeyi asla raporlamaz.
-    textarea.style.height = "auto";
-    textarea.style.height = `${Math.min(textarea.scrollHeight, MAX_HEIGHT_PX)}px`;
-  }, [value]);
+    /**
+     * Ölçüm sırasında geçiş KAPATILIR.
+     *
+     * `height = "auto"` yapmadan `scrollHeight` küçülmeyi raporlamıyor; ama
+     * geçiş açıkken bu sıfırlama animasyonu her tuş vuruşunda baştan
+     * başlatıyor ve metin alanı titriyordu.
+     */
+    const previous = textarea.style.height;
 
-  const canSend = value.trim().length > 0 && !isPending && !disabled;
+    textarea.style.transition = "none";
+    textarea.style.height = "auto";
+    const natural = textarea.scrollHeight;
+
+    /**
+     * Ölçümden sonra ESKİ piksel değeri geri konur.
+     *
+     * `auto` bırakılsaydı geçişin başlangıç noktası `auto` olurdu ve `auto`
+     * animasyona konu olmayan bir değer — tarayıcı doğrudan sona atlar,
+     * animasyon hiç görünmezdi.
+     */
+    textarea.style.height = previous;
+    void textarea.offsetHeight;
+
+    const floor = isOpen ? EXPANDED_TEXTAREA_PX : COLLAPSED_TEXTAREA_PX;
+    const next = Math.min(Math.max(natural, floor), MAX_HEIGHT_PX);
+
+    textarea.style.transition = `height 0.35s ${SPRING}`;
+    textarea.style.height = `${next}px`;
+  }, [value, isOpen]);
+
+  const canSend = hasValue && !isPending && !disabled;
   const remaining = maxLength - value.length;
   const showCounter = remaining <= COUNTER_VISIBLE_WITHIN;
 
@@ -81,17 +139,52 @@ export function ChatInput({
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       submit();
+      return;
     }
+
+    // Boş kutuda Esc, kutuyu kapatır.
+    if (event.key === "Escape" && !hasValue) {
+      textareaRef.current?.blur();
+    }
+  }
+
+  /**
+   * Odak kutunun DIŞINA çıktıysa kapat.
+   *
+   * `relatedTarget`e BAKILMAZ ve bu düzeltmenin can alıcı noktası: o alan
+   * programatik odak değişimlerinde ve bazı tarayıcılarda `null` geliyor.
+   * `contains(null)` false döndüğü için kutu, daha açılır açılmaz kendini
+   * kapatıyordu — durum doğru hesaplanıyor ama bir sonraki karede geri
+   * alınıyordu (gözlemlendi 2026-07-29).
+   *
+   * Bunun yerine bir kare bekleyip GERÇEKTEN nereye odaklanıldığına bakılıyor.
+   */
+  function handleBlur() {
+    requestAnimationFrame(() => {
+      const form = formRef.current;
+      if (!form) return;
+      if (form.contains(document.activeElement)) return;
+      setFocused(false);
+    });
   }
 
   return (
     <form
+      ref={formRef}
       onSubmit={(event) => {
         event.preventDefault();
         submit();
       }}
+      /**
+       * Köşe yarıçapı da geçişe dahil: hap (tam yuvarlak) ile kart arasında ani
+       * sıçrama olsaydı yükseklik animasyonu havada kalırdı.
+       */
+      style={{
+        borderRadius: isOpen ? 24 : 26,
+        transition: `border-radius 0.35s ${SPRING}`,
+      }}
       className={cn(
-        "flex items-end gap-2 rounded-2xl border border-border p-2 shadow-sm",
+        "flex items-end gap-2 border border-border p-2 shadow-sm",
         disabled
           ? "bg-surface-muted opacity-60"
           : "bg-surface focus-within:border-brand",
@@ -118,13 +211,30 @@ export function ChatInput({
           data-clarity-mask="true"
           onChange={(event) => setValue(event.target.value)}
           onKeyDown={handleKeyDown}
+          /**
+           * Odak olayları FORMDA değil, doğrudan burada dinleniyor.
+           *
+           * Formdaki `onFocus` denendi ve tetiklenmedi: odak metin alanına
+           * geçtiği hâlde durum güncellenmiyordu (ölçüldü — `activeElement`
+           * doğru, `isOpen` yanlış). Kaynağında dinlemek bu belirsizliği
+           * tamamen kaldırıyor.
+           */
+          onFocus={() => setFocused(true)}
+          onBlur={handleBlur}
           placeholder={
             disabled
               ? "Hakkın doldu"
               : "Ne almak istiyorsun? Örn: 1500 TL altı oyuncu mouse"
           }
           className={cn(
-            "scrollbar-thin max-h-40 flex-1 resize-none bg-transparent px-2 py-1.5",
+            /**
+             * `flex-1` YOK ve bu kritik: esnek öğe olduğunda `flex-basis: 0%`
+             * devreye giriyor ve inline `height` stili yok sayılıyor. Yükseklik
+             * doğru hesaplanıp yazılıyor ama tarayıcı uygulamıyordu — animasyon
+             * bu yüzden hiç görünmedi (ölçüldü 2026-07-29: stil 72px, render
+             * 35px).
+             */
+            "scrollbar-thin w-full max-h-40 resize-none bg-transparent px-2 py-1.5",
             "text-sm leading-relaxed placeholder:text-muted focus:outline-none",
             "disabled:cursor-not-allowed",
           )}

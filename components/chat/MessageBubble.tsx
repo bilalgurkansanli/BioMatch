@@ -26,6 +26,48 @@ function formatTime(isoDate: string): string {
 }
 
 /**
+ * Ürün ızgarasında tek bir kartın yerleşimi — yalnızca `lg` ve üstü.
+ *
+ * NEDEN 6 SÜTUN: sabit `lg:grid-cols-3` ızgarada 4 ürün 3+1'e bölünüyordu ve
+ * tek başına kalan dördüncü kart, sol kenara yaslı boşlukla birlikte kırık
+ * görünüyordu. 6 sütun hem 3'e hem 2'ye tam bölündüğü için her adet kendi
+ * düzenini kurabiliyor — 12 sütun da işe yarardı ama gereksiz.
+ *
+ * Adede göre:
+ *   1  -> ortada tek kart
+ *   2  -> ortada iki kart (3'lünün kart genişliğiyle aynı; yarım genişlik
+ *         yapsaydık aynı sohbette kartlar birbirinden farklı boyutta olurdu)
+ *   3  -> yan yana üç
+ *   4  -> 2 + 2
+ *   5  -> 3 + 2, alttakiler ÜSTTEKİLERİN KESİŞİMİNE oturur: alt kart 2.–3.
+ *         sütunu kaplar, yani üstteki 1. (1–2) ve 2. (3–4) kartın tam arasına
+ *   6+ -> satır başına üç
+ *
+ * `col-start` verilen kartlar bir sonraki satıra kendiliğinden düşer: ızgara
+ * yerleştirme algoritması, istenen sütunun boş olduğu ilk satırı arıyor.
+ */
+function gridItemClass(count: number, index: number): string {
+  if (count === 1) return "lg:col-span-2 lg:col-start-3";
+
+  if (count === 2) {
+    return index === 0
+      ? "lg:col-span-2 lg:col-start-2"
+      : "lg:col-span-2 lg:col-start-4";
+  }
+
+  if (count === 4) return "lg:col-span-3";
+
+  if (count === 5) {
+    if (index === 3) return "lg:col-span-2 lg:col-start-2";
+    if (index === 4) return "lg:col-span-2 lg:col-start-4";
+    return "lg:col-span-2";
+  }
+
+  // 3, 6 ve üstü: satır başına üç, artan kart normal akışta devam eder.
+  return "lg:col-span-2";
+}
+
+/**
  * Tek bir sohbet mesajını çizer.
  *
  * Saf sunum bileşenidir. Üç görünüm üretebilir:
@@ -112,11 +154,17 @@ export function MessageBubble({ message }: MessageBubbleProps) {
       {/* Ürün tavsiyeleri — balonun altında, tam genişlikte ızgara */}
       {recommendations.length > 0 ? (
         <ul
-          className="grid gap-3 pl-11 sm:grid-cols-2 lg:grid-cols-3"
+          className="grid gap-3 pl-11 sm:grid-cols-2 lg:grid-cols-6"
           aria-label="Önerilen ürünler"
         >
-          {recommendations.map((product) => (
-            <li key={product.id} className="flex">
+          {recommendations.map((product, index) => (
+            <li
+              key={product.id}
+              className={cn(
+                "flex",
+                gridItemClass(recommendations.length, index),
+              )}
+            >
               <ProductCard product={product} className="w-full" />
             </li>
           ))}

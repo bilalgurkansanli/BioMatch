@@ -1,8 +1,24 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
-import { PanelLeftClose, PanelLeftOpen, Plus, Search, X } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  Link2,
+  Link2Off,
+  MoreVertical,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pencil,
+  Pin,
+  PinOff,
+  Plus,
+  Search,
+  Trash2,
+  X,
+} from "lucide-react";
 
 import { ChatMark } from "@/components/brand/ChatMark";
 import { Logo } from "@/components/brand/Logo";
@@ -37,6 +53,13 @@ import { SidebarAccount } from "./SidebarAccount";
 
 interface ChatSidebarProps {
   sessions: SessionSummary[];
+  /**
+   * Geçmiş sunucudan OKUNAMADI mı?
+   *
+   * Boş listeden ayrı bir bayrak: ikisi aynı ekrana düştüğünde bir arıza veri
+   * kaybı gibi görünüyor (bkz. components/chat/useSessionHistory.ts).
+   */
+  historyFailed?: boolean;
   /** Şu an açık olan oturum; listede vurgulanır. */
   activeId: string | null;
   user: AuthUser | null;
@@ -51,7 +74,42 @@ interface ChatSidebarProps {
   /** Masaüstü daraltmasını değiştirir. */
   onToggleCollapse: () => void;
   onOpenSettings: () => void;
+  /** Başlığı değiştirir. Hata fırlatırsa satırda gösterilir. */
+  onRename: (id: string, title: string) => Promise<void>;
+  onTogglePin: (id: string, isPinned: boolean) => Promise<void>;
+  onDelete: (id: string) => Promise<void>;
+  /**
+   * Paylaşım bağlantısı üretir ve URL'i döndürür; başarısızsa null.
+   *
+   * Panoya kopyalama BURADA yapılıyor, çağıranda değil: `navigator.clipboard`
+   * yalnızca kullanıcı hareketinin ardından çalışıyor ve o hareket bu menüdeki
+   * tıklama. Kopyalamayı üst katmana taşımak, araya giren `await` yüzünden
+   * tarayıcının izni reddetmesine yol açardı.
+   */
+  onShare: (id: string) => Promise<string | null>;
+  /** Paylaşımı geri alır; daha önce gönderilmiş bağlantılar ölür. */
+  onUnshare: (id: string) => Promise<void>;
 }
+
+/** Açık menünün kimliği ve ekrandaki çıpası. */
+interface OpenMenu {
+  id: string;
+  isPinned: boolean;
+  /** Sohbet şu an paylaşıma açık mı — menü buna göre değişiyor. */
+  isShared: boolean;
+  /** Menünün sağ üst köşesinin görünüm alanı koordinatları. */
+  right: number;
+  top: number;
+}
+
+/**
+ * Menü kutusunun yaklaşık yüksekliği — alta sığmazsa yukarı açmak için.
+ *
+ * Paylaşılmış sohbette bir satır fazla ("Paylaşımı kaldır"); ölçü en yüksek
+ * hâle göre alınıyor. Düşük tutulsaydı menü ekranın altına taşar ve son
+ * seçenek tıklanamaz kalırdı.
+ */
+const MENU_HEIGHT_PX = 176;
 
 /** "3 gün önce" gibi kısa bir zaman metni. */
 function relativeTime(iso: string): string {
@@ -75,6 +133,7 @@ function relativeTime(iso: string): string {
 
 export function ChatSidebar({
   sessions,
+  historyFailed = false,
   activeId,
   user,
   isOpen,
@@ -84,11 +143,121 @@ export function ChatSidebar({
   onClose,
   onToggleCollapse,
   onOpenSettings,
+  onRename,
+  onTogglePin,
+  onDelete,
+  onShare,
+  onUnshare,
 }: ChatSidebarProps) {
   const [query, setQuery] = useState("");
 
+  /** Açık üç nokta menüsü; hiçbiri açık değilse null. */
+  const [menu, setMenu] = useState<OpenMenu | null>(null);
+
+  /** Yeniden adlandırılan satır ve düzenlenen metin. */
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+
+  /** Silme onayı bekleyen satır. */
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+
+  /** İstek uçuşta olan satır — düğmeler kilitlenir. */
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  /** Bağlantısı az önce panoya kopyalanan sohbet — kısa süreli onay için. */
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  /**
+   * Menü DIŞARIYA tıklanınca, Escape'e basılınca ve liste kaydırılınca kapanır.
+   *
+   * Kaydırma da şart: menü `position: fixed` ile çiziliyor (aşağıdaki portal
+   * notu), yani liste kayarken çıpasının peşinden gitmiyor — ekranda asılı
+   * kalırdı.
+   *
+   * `pointerdown` kullanılıyor, `click` değil: tıklama olayı düğmenin kendi
+   * işleyicisinden SONRA geliyor ve menü daha açılmadan kapanıyordu.
+   */
+  useEffect(() => {
+    if (!menu) return;
+
+    const kapat = () => setMenu(null);
+
+    const disariTiklama = (event: PointerEvent) => {
+      if (menuRef.current?.contains(event.target as Node)) return;
+      kapat();
+    };
+
+    const tusa = (event: KeyboardEvent) => {
+      if (event.key === "Escape") kapat();
+    };
+
+    document.addEventListener("pointerdown", disariTiklama);
+    document.addEventListener("keydown", tusa);
+    // `true`: kaydırma olayı köpürmez, yakalama evresinde dinlenmeli.
+    window.addEventListener("scroll", kapat, true);
+    window.addEventListener("resize", kapat);
+
+    return () => {
+      document.removeEventListener("pointerdown", disariTiklama);
+      document.removeEventListener("keydown", tusa);
+      window.removeEventListener("scroll", kapat, true);
+      window.removeEventListener("resize", kapat);
+    };
+  }, [menu]);
+
+  /** Eylemi çalıştırır, satırı kilitler ve hatayı yakalar. */
+  async function calistir(id: string, is: () => Promise<void>) {
+    setBusyId(id);
+    setActionError(null);
+
+    try {
+      await is();
+    } catch (cause) {
+      setActionError(
+        cause instanceof Error ? cause.message : "İşlem tamamlanamadı.",
+      );
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  function renameyiBaslat(session: SessionSummary) {
+    setMenu(null);
+    setConfirmingId(null);
+    setRenamingId(session.id);
+    setDraft(session.title);
+  }
+
+  async function renameyiKaydet(id: string) {
+    const temiz = draft.trim();
+    setRenamingId(null);
+
+    // Boş ya da değişmemiş ad için sunucuya gitmenin anlamı yok.
+    const oncekiBaslik = sessions.find((s) => s.id === id)?.title;
+    if (!temiz || temiz === oncekiBaslik) return;
+
+    await calistir(id, () => onRename(id, temiz));
+  }
+
   /** Daraltılmışken logonun üstünde miyiz? Genişletme oku buna göre beliriyor. */
   const [isLogoHovered, setLogoHovered] = useState(false);
+
+  /**
+   * Geçmiş bölümü açık mı?
+   *
+   * Varsayılan AÇIK: kullanıcı çubuğu sohbetlerini görmek için açıyor; kapalı
+   * başlamak, en çok istenen içeriği bir tık arkasına koymak olurdu.
+   *
+   * Tercih KALICI DEĞİL — sayfa yenilenince yeniden açılıyor. `useSidebarCollapsed`
+   * gibi saklanmadı: çubuğun daraltılması bir ÇALIŞMA DÜZENİ tercihi (kullanıcı
+   * ekranını genişletiyor), buradaki kapatma ise anlık bir ayıklama hareketi —
+   * uzun listede aşağıdaki saklama notunu görmek için bir defalığına toplamak
+   * gibi. Kalıcı olsaydı bir kez kapatan kullanıcı, sonraki ziyaretinde
+   * sohbetleri hiç göremediği için listeyi kaybettiğini sanabilirdi.
+   */
+  const [isHistoryOpen, setHistoryOpen] = useState(true);
 
   const isSignedIn = user !== null;
 
@@ -340,11 +509,86 @@ export function ChatSidebar({
         </div>
 
         {/* --- Geçmiş --- */}
-        <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+        {/*
+          BÖLÜM BAŞLIĞI — kaydırma alanının DIŞINDA.
+
+          İçine konsaydı liste aşağı kaydırıldığında başlık da yukarı kaçardı;
+          bölümü kapatmak isteyen kullanıcının önce başa dönmesi gerekirdi.
+          Dışarıda durunca sabit kalıyor ve `shrink-0` sayesinde liste
+          uzadığında ezilmiyor.
+
+          Daraltılmış çubukta gösterilmiyor: 64 piksele "Sohbetler" yazısı
+          sığmaz ve altındaki liste zaten çizilmiyor.
+        */}
+        {!isCollapsed && (
+          <div className="shrink-0 px-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setHistoryOpen((previous) => !previous)}
+              /**
+               * `aria-expanded` + `aria-controls`: ekran okuyucu hem durumu
+               * ("genişletilmiş") hem de neyi kontrol ettiğini duyuruyor.
+               * Yalnızca ok ikonunu döndürmek, göremeyene hiçbir şey söylemez.
+               */
+              aria-expanded={isHistoryOpen}
+              aria-controls="sidebar-history"
+              className={cn(
+                "flex w-full items-center gap-1 rounded-lg px-2.5 py-1.5",
+                "text-xs font-medium text-muted transition-colors",
+                "hover:bg-surface-muted hover:text-foreground",
+                "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand",
+              )}
+            >
+              <span>Sohbetler</span>
+              {/*
+                Dönme SATIR İÇİ STİLLE, `-rotate-90` sınıfıyla DEĞİL.
+
+                Sınıf denendi ve çalışmadı: DOM'a yazılıyor ama karşılığında
+                hiçbir CSS kuralı üretilmiyor (`rotate` hesaplanan değeri
+                `0deg` kalıyor, ölçüldü). Bu projede bazı Tailwind varyantları
+                bu şekilde düşüyor — kenar çubuğu genişliğinde ve logo/ok
+                değişiminde de aynı tuzağa düşülmüştü. Satır içi stil bu
+                belirsizlikten bağımsız.
+              */}
+              <ChevronDown
+                className="size-3.5 shrink-0 transition-transform duration-200 motion-reduce:transition-none"
+                // Kapalıyken ok sola bakar: "açılacak içerik var" işareti.
+                style={{
+                  transform: isHistoryOpen ? undefined : "rotate(-90deg)",
+                }}
+                aria-hidden
+              />
+            </button>
+          </div>
+        )}
+
+        <div
+          id="sidebar-history"
+          className={cn(
+            "scrollbar-thin min-h-0 overflow-y-auto px-2 pb-2",
+            /**
+             * Kapalıyken `hidden`: yalnızca görünmez yapmak yetmez, `flex-1`
+             * ile alanı kaplamaya devam eder ve altındaki saklama notu ile
+             * hesap satırı yerinde çakılı kalırdı. `hidden` düzenden tamamen
+             * çıkarıyor, böylece bölüm kapandığında alttakiler gerçekten
+             * yukarı toplanıyor.
+             */
+            isHistoryOpen || isCollapsed ? "flex-1" : "hidden",
+          )}
+        >
           {isCollapsed ? null : !isSignedIn ? (
             <p className="px-2 py-3 text-xs leading-relaxed text-muted">
               Misafir olarak geziyorsun; sohbetlerin kaydedilmiyor. Google ile
               giriş yaparsan konuşmaların burada birikir.
+            </p>
+          ) : historyFailed ? (
+            /*
+              ARIZA, BOŞLUK DEĞİL. Kullanıcı "sohbetlerim silinmiş" sanmasın:
+              burada veri kaybı olmadığı açıkça söyleniyor.
+            */
+            <p className="px-2 py-3 text-xs leading-relaxed text-muted">
+              Sohbet geçmişi şu anda okunamıyor. Sohbetlerin duruyor — sayfayı
+              yenilemeyi dene.
             </p>
           ) : sessions.length === 0 ? (
             <p className="px-2 py-3 text-xs leading-relaxed text-muted">
@@ -357,40 +601,186 @@ export function ChatSidebar({
             </p>
           ) : (
             <ul className="space-y-0.5">
-              {filtered.map((session) => (
-                <li key={session.id}>
-                  <button
-                    type="button"
-                    onClick={() => onSelect(session.id)}
-                    aria-current={session.id === activeId ? "true" : undefined}
-                    className={cn(
-                      "flex w-full items-start gap-2 rounded-xl px-2.5 py-2 text-left",
-                      "transition-colors duration-150",
-                      session.id === activeId
-                        ? "bg-brand/10 text-brand"
-                        : "hover:bg-surface-muted",
-                    )}
-                  >
+              {filtered.map((session) => {
+                const isBusy = busyId === session.id;
+
+                /* --- Yeniden adlandırma: satır bir girdiye dönüşür --- */
+                if (renamingId === session.id) {
+                  return (
+                    <li key={session.id}>
+                      <input
+                        autoFocus
+                        value={draft}
+                        maxLength={80}
+                        onChange={(event) => setDraft(event.target.value)}
+                        /**
+                         * Odak kaybı KAYDEDER, iptal etmez: kullanıcı yazdıktan
+                         * sonra başka yere tıkladığında emeğinin silinmesi
+                         * beklenmedik olurdu. Vazgeçmenin yolu Escape.
+                         */
+                        onBlur={() => void renameyiKaydet(session.id)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            void renameyiKaydet(session.id);
+                          } else if (event.key === "Escape") {
+                            event.preventDefault();
+                            setRenamingId(null);
+                          }
+                        }}
+                        aria-label="Sohbet adı"
+                        className={cn(
+                          "w-full rounded-xl border border-brand/50 bg-background px-2.5 py-2",
+                          "text-sm focus:outline-none",
+                        )}
+                      />
+                    </li>
+                  );
+                }
+
+                /* --- Silme onayı: satır soruya dönüşür --- */
+                if (confirmingId === session.id) {
+                  return (
+                    <li
+                      key={session.id}
+                      className="rounded-xl border border-red-500/30 bg-red-500/5 px-2.5 py-2"
+                    >
+                      <p className="truncate text-xs">
+                        &ldquo;{session.title}&rdquo; silinsin mi?
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-muted">
+                        Mesajlarıyla birlikte kalıcı olarak silinir.
+                      </p>
+                      <div className="mt-2 flex gap-1.5">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() =>
+                            void calistir(session.id, async () => {
+                              await onDelete(session.id);
+                              setConfirmingId(null);
+                            })
+                          }
+                          className="rounded-lg bg-red-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-red-700 disabled:opacity-60"
+                        >
+                          {isBusy ? "Siliniyor…" : "Sil"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => setConfirmingId(null)}
+                          className="rounded-lg border border-border px-2.5 py-1 text-xs font-medium transition-colors hover:bg-surface-muted disabled:opacity-60"
+                        >
+                          Vazgeç
+                        </button>
+                      </div>
+                    </li>
+                  );
+                }
+
+                /* --- Normal satır --- */
+                return (
+                  <li key={session.id} className="group/row relative">
+                    <button
+                      type="button"
+                      onClick={() => onSelect(session.id)}
+                      aria-current={session.id === activeId ? "true" : undefined}
+                      className={cn(
+                        "flex w-full items-start gap-2 rounded-xl px-2.5 py-2 text-left",
+                        "transition-colors duration-150",
+                        // Sağdaki üç nokta düğmesine yer: metin altına girmesin.
+                        "pr-9",
+                        session.id === activeId
+                          ? "bg-brand/10 text-brand"
+                          : "hover:bg-surface-muted",
+                      )}
+                    >
+                      {/*
+                        Jenerik konuşma balonu yerine markanın kendi işareti.
+                        Soluklaştırma YOK: işaret kendi gradyanını taşıyor ve
+                        `opacity` onu griye çekip marka rengini öldürüyordu.
+                      */}
+                      <ChatMark className="mt-0.5 size-4 shrink-0" />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-1">
+                          {session.isPinned ? (
+                            <Pin
+                              className="size-3 shrink-0 text-brand"
+                              aria-label="Sabitlenmiş"
+                            />
+                          ) : null}
+                          <span className="min-w-0 flex-1 truncate text-sm">
+                            {session.title}
+                          </span>
+                        </span>
+                        <span className="block text-[11px] text-muted">
+                          {relativeTime(session.updatedAt)}
+                        </span>
+                      </span>
+                    </button>
+
                     {/*
-                      Jenerik konuşma balonu yerine markanın kendi işareti.
-                      Soluklaştırma YOK: işaret kendi gradyanını taşıyor ve
-                      `opacity` onu griye çekip marka rengini öldürüyordu.
+                      ÜÇ NOKTA. Satır düğmesinin İÇİNDE değil YANINDA: iç içe
+                      düğme geçersiz HTML ve tıklama ikisini birden tetiklerdi.
+
+                      Görünürlük: fareyle üstüne gelince, klavyeyle odaklanınca
+                      ve menüsü açıkken. Yalnızca `group-hover` olsaydı klavye
+                      kullanıcısı bu menüye hiç ulaşamazdı.
                     */}
-                    <ChatMark className="mt-0.5 size-4 shrink-0" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm">
-                        {session.title}
-                      </span>
-                      <span className="block text-[11px] text-muted">
-                        {relativeTime(session.updatedAt)}
-                      </span>
-                    </span>
-                  </button>
-                </li>
-              ))}
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        const kutu = event.currentTarget.getBoundingClientRect();
+                        setConfirmingId(null);
+                        setMenu((acik) =>
+                          acik?.id === session.id
+                            ? null
+                            : {
+                                id: session.id,
+                                isPinned: session.isPinned,
+                                isShared: session.isShared,
+                                right: kutu.right,
+                                top: kutu.bottom + 4,
+                              },
+                        );
+                      }}
+                      aria-label={`${session.title} için seçenekler`}
+                      aria-haspopup="menu"
+                      aria-expanded={menu?.id === session.id}
+                      disabled={isBusy}
+                      className={cn(
+                        "absolute right-1 top-1.5 rounded-lg p-1.5 text-muted transition-opacity",
+                        "hover:bg-surface-muted hover:text-foreground",
+                        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand",
+                        "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100",
+                        menu?.id === session.id && "opacity-100",
+                      )}
+                    >
+                      <MoreVertical className="size-4" aria-hidden />
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           )}
+
+          {actionError ? (
+            <p role="alert" className="px-2 py-2 text-[11px] text-red-500">
+              {actionError}
+            </p>
+          ) : null}
         </div>
+
+        {/*
+          Bölüm kapalıyken boşluğu DOLDURAN ara katman.
+
+          Liste `hidden` olduğu anda esneyen tek eleman ortadan kalkıyor ve
+          saklama notu ile hesap satırı yukarı toplanıyordu — çubuğun altında
+          335 piksel boş alan kalıyordu (ölçüldü). Hesap satırının yeri
+          kullanıcının ezberinde ve bir bölümü kapatmak onu ekranın ortasına
+          taşımamalı.
+        */}
+        {!isCollapsed && !isHistoryOpen && <div className="flex-1" aria-hidden />}
 
         {/* --- Saklama notu --- */}
         {!isCollapsed && (
@@ -411,6 +801,157 @@ export function ChatSidebar({
           onOpenSettings={onOpenSettings}
         />
       </aside>
+
+      {/*
+        --- Üç nokta menüsü ---
+        PORTAL ile `body`'ye çiziliyor ve `position: fixed` kullanıyor. İkisi de
+        zorunlu:
+
+          • Menü listenin içinde kalsaydı `overflow-y-auto` olan kap onu
+            KIRPARDI — son satırların menüsü yarım görünürdü.
+          • Sadece `fixed` de yetmezdi: `<aside>` üzerinde `translate` var ve
+            dönüşüm uygulanmış bir ata, `fixed` torunları için kapsayıcı blok
+            oluşturur. Menü o zaman görünüm alanına değil çubuğa göre
+            konumlanırdı.
+
+        Yükseklik sabiti ile alta sığmayan menü yukarı açılıyor; ekranın
+        altındaki satırlarda menü görünüm alanının dışına taşmıyor.
+      */}
+      {menu && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              ref={menuRef}
+              role="menu"
+              style={{
+                position: "fixed",
+                left: menu.right,
+                top:
+                  menu.top + MENU_HEIGHT_PX > window.innerHeight
+                    ? Math.max(8, menu.top - MENU_HEIGHT_PX - 40)
+                    : menu.top,
+                transform: "translateX(-100%)",
+              }}
+              className="z-50 w-52 overflow-hidden rounded-xl border border-border bg-surface py-1 shadow-lg"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenu(null);
+                  void calistir(menu.id, () =>
+                    onTogglePin(menu.id, !menu.isPinned),
+                  );
+                }}
+                className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm transition-colors hover:bg-surface-muted"
+              >
+                {menu.isPinned ? (
+                  <PinOff className="size-4 shrink-0 text-muted" aria-hidden />
+                ) : (
+                  <Pin className="size-4 shrink-0 text-muted" aria-hidden />
+                )}
+                {menu.isPinned ? "Sabitlemeyi kaldır" : "Sabitle"}
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const id = menu.id;
+
+                  /**
+                   * Menü HEMEN kapatılmıyor: kapatsaydık "Bağlantı kopyalandı"
+                   * onayı hiç görünmezdi ve kullanıcı kopyalandığından emin
+                   * olamazdı. Kısa bir onaydan sonra kendisi kapanıyor.
+                   */
+                  void calistir(id, async () => {
+                    const url = await onShare(id);
+                    if (!url) throw new Error("Paylaşım bağlantısı alınamadı.");
+
+                    /**
+                     * Pano yazımı BAŞARISIZ OLABİLİR: izin reddedilmiş ya da
+                     * sayfa güvenli bağlamda değil olabilir. Sessizce geçmek,
+                     * kullanıcının kopyalandığını sanıp boş yapıştırması demek;
+                     * bu yüzden hata olarak yüzeye çıkıyor.
+                     */
+                    await navigator.clipboard.writeText(url);
+                    setCopiedId(id);
+
+                    window.setTimeout(() => {
+                      setCopiedId(null);
+                      setMenu(null);
+                    }, 1400);
+                  });
+                }}
+                className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm transition-colors hover:bg-surface-muted"
+              >
+                {copiedId === menu.id ? (
+                  <Check className="size-4 shrink-0 text-brand" aria-hidden />
+                ) : (
+                  <Link2 className="size-4 shrink-0 text-muted" aria-hidden />
+                )}
+                {copiedId === menu.id
+                  ? "Bağlantı kopyalandı"
+                  : menu.isShared
+                    ? "Bağlantıyı kopyala"
+                    : "Paylaş"}
+              </button>
+
+              {/*
+                "Paylaşımı kaldır" YALNIZCA paylaşılmış sohbette görünüyor.
+                Her sohbette dursaydı, hiç paylaşılmamış bir sohbette de
+                tıklanabilir olurdu ve kullanıcı ortada olmayan bir şeyi
+                kaldırdığını sanırdı.
+              */}
+              {menu.isShared ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const id = menu.id;
+                    setMenu(null);
+                    void calistir(id, () => onUnshare(id));
+                  }}
+                  className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm transition-colors hover:bg-surface-muted"
+                >
+                  <Link2Off className="size-4 shrink-0 text-muted" aria-hidden />
+                  Paylaşımı kaldır
+                </button>
+              ) : null}
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const session = sessions.find((s) => s.id === menu.id);
+                  if (session) renameyiBaslat(session);
+                }}
+                className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm transition-colors hover:bg-surface-muted"
+              >
+                <Pencil className="size-4 shrink-0 text-muted" aria-hidden />
+                Yeniden adlandır
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenu(null);
+                  /**
+                   * Silme MENÜDEN yapılmıyor, satırda onay soruluyor. Tek
+                   * tıkla silinen bir sohbet geri getirilemez; onay ekranı
+                   * kullanıcının yanlış satıra bastığını fark etmesi için.
+                   */
+                  setConfirmingId(menu.id);
+                }}
+                className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm text-red-500 transition-colors hover:bg-red-500/10"
+              >
+                <Trash2 className="size-4 shrink-0" aria-hidden />
+                Sil
+              </button>
+            </div>,
+            document.body,
+          )
+        : null}
     </>
   );
 }

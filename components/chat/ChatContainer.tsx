@@ -17,13 +17,15 @@ import { ChatSidebar } from "./ChatSidebar";
 import { useGuestMode } from "./useGuestMode";
 import { IS_AUTH_CONFIGURED, useGoogleSignIn } from "./useGoogleSignIn";
 import { useSessionHistory } from "./useSessionHistory";
+import { FeedbackDialog } from "./FeedbackDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { useSidebarCollapsed } from "./useSidebarCollapsed";
 import { WelcomeGate } from "./WelcomeGate";
 
-import { ThemeToggle } from "@/components/theme/ThemeToggle";
+import { CinematicThemeSwitcher } from "@/components/ui/cinematic-theme-switcher";
 import { SIGNED_OUT_PARAM } from "@/lib/auth/signed-out";
 import { TIER_LIMITS, type UserTier } from "@/lib/chat/tier";
+import { WELCOME_BODY, greetingName } from "@/lib/chat/welcome";
 import { cn } from "@/lib/utils";
 import type {
   ChatMessage,
@@ -44,6 +46,13 @@ interface ChatContainerProps {
    * böylece kullanıcı JavaScript yüklenmeden önce de karşılama metnini görür.
    */
   initialMessages: ChatMessage[];
+  /**
+   * Adres çubuğundan gelen oturum kimliği (`/c/{id}`); `/` için null.
+   *
+   * Yalnızca AÇILIŞ değeri: sonraki sohbet geçişleri istemcide yapılıyor ve
+   * adresi `router` güncelliyor.
+   */
+  initialSessionId?: string | null;
   /** Giriş yapmış kullanıcı; anonim kullanımda null. */
   user: AuthUser | null;
   /**
@@ -63,6 +72,17 @@ interface ChatContainerProps {
    */
   showGate?: boolean;
   className?: string;
+}
+
+/**
+ * Kategori etiketinin ilk harfini büyütür.
+ *
+ * Etiket sunucudan küçük harfle geliyor ("oyuncu mouse") çünkü asıl işi arama
+ * terimi üretmek. `toLocaleUpperCase("tr-TR")` ŞART: varsayılan yerelde "i"
+ * harfi "I"ya dönüşür ve "iphone kılıfı" başlıkta "Iphone kılıfı" olur.
+ */
+function capitalizeTr(label: string): string {
+  return label.charAt(0).toLocaleUpperCase("tr-TR") + label.slice(1);
 }
 
 /** Optimistik kullanıcı mesajları için yerel kimlik. Sunucu kimliğiyle karışmaz. */
@@ -86,16 +106,43 @@ function createLocalId(): string {
  */
 export function ChatContainer({
   initialMessages,
+  initialSessionId = null,
   user,
   tier = "guest",
   showGate = true,
   className,
 }: ChatContainerProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
-  const [sessionId, setSessionId] = useState<string | null>(null);
+
+  /**
+   * `/c/{id}` ile DOĞRUDAN girildiğinde döküm hâlâ yolda mı?
+   *
+   * Bu durumda ekranda henüz yalnızca karşılama mesajı var ve `isFreshChat`
+   * ona bakıp açılış ekranını çiziyordu: kullanıcı var olan bir sohbete
+   * girerken bir anlığına "Merhaba X, ben BioMatch" görüyor, sonra ekran
+   * dökümle değişiyordu. Bayrak, o aradaki kareyi kapatıyor.
+   *
+   * Sohbetler arası GEÇİŞTE kullanılmıyor: orada eski mesajlar zaten ekranda
+   * duruyor ve yerlerini yenilerine bırakmaları için bir ara ekrana gerek yok.
+   */
+  const [isBootLoading, setBootLoading] = useState(Boolean(initialSessionId));
+  const [sessionId, setSessionId] = useState<string | null>(initialSessionId);
   const [stage, setStage] = useState<ConversationStage>("GREETING");
   const [isPending, setIsPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  /**
+   * Sohbetin başlığı — konuşulan ürün kategorisi. Başlıkta ortada durur.
+   *
+   * SUNUCUDAN gelir (bkz. types/chat.ts, `title`); burada ilk mesajdan
+   * tahmin edilmez. Kategoriyi çıkaran taraf zaten asistan ve o çıkarım
+   * planda saklanıyor — arayüzün ikinci bir tahmin yürütmesi, iki yerde iki
+   * farklı ürün adı görünmesi demek olurdu.
+   *
+   * `null` kalabilir ve bu NORMAL bir durum: kullanıcı ürünle ilgisiz bir şey
+   * yazdıysa kategori yoktur, başlık da çizilmez.
+   */
+  const [title, setTitle] = useState<string | null>(null);
 
   /**
    * Hak doldu; yazma alanı kapalı. Sunucu her yanıtta bildiriyor
@@ -141,7 +188,8 @@ export function ChatContainer({
   const maxChars = TIER_LIMITS[tier].maxMessageChars;
 
   /** Önceki sohbetler — giriş yapılmışsa hesaptan, değilse hiç. */
-  const { sessions, refresh, remember } = useSessionHistory(user !== null);
+  const { sessions, refresh, remember, failed: historyFailed } =
+    useSessionHistory(user !== null);
 
   /** Mobil çekmece. Masaüstünde kullanılmaz; orada çubuk akışın parçası. */
   const [isSidebarOpen, setSidebarOpen] = useState(false);
@@ -188,6 +236,49 @@ export function ChatContainer({
    * Sunucudan yanıt ister. Kullanıcı mesajını listeye EKLEMEZ — bu ayrım
    * sayesinde "tekrar dene" aynı mesajı ikinci kez balon olarak çizmez.
    */
+  /**
+   * Adres çubuğunu sohbete eşitler — YALNIZCA ÜYELER İÇİN.
+   *
+   * Misafir ve geçici sohbetler `/` adresinde kalır ve bu bilinçli:
+   *   • Misafirin sohbeti bir hesaba bağlı değil; koruması yalnızca kimliğin
+   *     tahmin edilemezliği. Adres çubuğuna taşımak (ekran görüntüsü,
+   *     kopyalanan bağlantı) sızma ihtimalini karşılıksız artırırdı — misafirin
+   *     zaten geçmişi yok, geri dönebileceği bir liste de yok.
+   *   • Geçici sohbetin amacı iz bırakmamak; adres çubuğuna yazılması ve
+   *     tarayıcı geçmişine düşmesi o amaca doğrudan ters.
+   */
+  const isSignedIn = user !== null;
+
+  const syncUrl = useCallback(
+    (id: string | null, mode: "push" | "replace") => {
+      if (!isSignedIn || isTemporary) return;
+
+      const path = id ? `/c/${id}` : "/";
+      if (window.location.pathname === path) return;
+
+      /**
+       * `router.push` DEĞİL, doğrudan History API.
+       *
+       * Fark davranışsal, üslup değil: `router.push` gerçek bir ROTA GEÇİŞİ
+       * yapıyor. `/` ile `/c/{id}` ayrı segmentler olduğu için React ağacı
+       * sökülüp yeniden kuruluyor ve `ChatContainer`ın durumu (mesajlar dahil)
+       * `initialMessages`'a sıfırlanıyordu — kullanıcı sohbet değiştirdiğinde
+       * bütün döküm bir saniyeliğine siliniyor, döküm sunucudan gelince geri
+       * geliyordu. Rapor edilen hata tam olarak buydu.
+       *
+       * History API sayfayı yeniden yüklemiyor, yalnızca adres çubuğunu
+       * güncelliyor; bileşen ayakta kalıyor ve eski mesajlar yenileri gelene
+       * kadar ekranda duruyor. Next bu iki çağrıyı kendi router'ıyla eşitliyor,
+       * yani `usePathname` / `useSearchParams` doğru değeri okumaya devam
+       * ediyor (bkz. node_modules/next/dist/docs/01-app/01-getting-started/
+       * 04-linking-and-navigating.md — "Native History API").
+       */
+      if (mode === "replace") window.history.replaceState(null, "", path);
+      else window.history.pushState(null, "", path);
+    },
+    [isSignedIn, isTemporary],
+  );
+
   const requestReply = useCallback(
     async (text: string) => {
       setError(null);
@@ -231,7 +322,21 @@ export function ChatContainer({
         const data = (await response.json()) as ChatResponseBody;
 
         setSessionId(data.sessionId);
+        /**
+         * `replace` — `push` DEĞİL: yeni sohbet `/` adresinde başlıyor ve ilk
+         * mesajdan sonra kimliğini alıyor. `push` olsaydı geri tuşu kullanıcıyı
+         * az önce terk ettiği BOŞ sohbete döndürürdü; oysa geri gitmek
+         * istediği yer bir önceki sayfa.
+         */
+        syncUrl(data.sessionId, "replace");
         setStage(data.stage);
+        /**
+         * Doğrudan atanıyor, "yalnızca doluysa yaz" DEĞİL: kullanıcı sohbetin
+         * ortasında başka bir ürüne geçebiliyor ve o an sunucu yeni etiketi
+         * gönderiyor. Eski değeri korumak, mouse konuşurken başlıkta kulaklık
+         * yazması demek olurdu.
+         */
+        setTitle(data.title ?? null);
         setMessages((previous) => [...previous, data.message]);
         /**
          * Kilit yalnızca AÇILIR, kapanmaz. Sunucu kilidi bir kez bildirdiyse
@@ -271,7 +376,7 @@ export function ChatContainer({
         setIsPending(false);
       }
     },
-    [sessionId, isTemporary, remember, refresh],
+    [sessionId, isTemporary, remember, refresh, syncUrl],
   );
 
   /** Kullanıcı mesajını optimistik olarak ekler, ardından yanıt ister. */
@@ -301,18 +406,17 @@ export function ChatContainer({
     void requestReply(text);
   }, [isPending, requestReply]);
 
-  /** Geçmişten bir sohbeti açar. */
-  const handleSelectSession = useCallback(
+  /**
+   * Bir sohbetin dökümünü sunucudan çekip ekrana kurar.
+   *
+   * Hem geçmişten seçmede hem de `/c/{id}` ile doğrudan girişte kullanılıyor;
+   * iki yol da aynı davranışı göstermek zorunda.
+   */
+  const loadSession = useCallback(
     async (id: string) => {
-      if (id === sessionId) {
-        setSidebarOpen(false);
-        return;
-      }
-
       // Uçuştaki istek varsa iptal et; eski sohbete yeni yanıt düşmesin.
       abortRef.current?.abort();
       setError(null);
-      setSidebarOpen(false);
 
       try {
         const response = await fetch(`/api/sessions/${id}`);
@@ -321,10 +425,12 @@ export function ChatContainer({
         const data = (await response.json()) as {
           stage: ConversationStage;
           messages: ChatMessage[];
+          title?: string;
         };
 
         setSessionId(id);
         setStage(data.stage);
+        setTitle(data.title ?? null);
         /**
          * Karşılama mesajı YALNIZCA döküm boşsa gösterilir. Eski bir sohbetin
          * başına "Merhaba! Ben BioMatch..." koymak, kullanıcıyı sohbetin
@@ -335,7 +441,58 @@ export function ChatContainer({
         setError("Sohbet açılamadı. Lütfen tekrar deneyin.");
       }
     },
-    [initialMessages, sessionId],
+    [initialMessages],
+  );
+
+  /**
+   * `/c/{id}` ile doğrudan girildiğinde sohbeti yükler.
+   *
+   * Sunucuda çizilemiyor: döküm kullanıcının oturum çerezine bağlı ve
+   * `ChatContainer` bir Client Component. Etki bir kez, açılışta çalışır —
+   * sonraki geçişleri `handleSelectSession` yapıyor.
+   */
+  useEffect(() => {
+    if (!initialSessionId) return;
+
+    let cancelled = false;
+
+    void (async () => {
+      if (cancelled) return;
+      await loadSession(initialSessionId);
+      /**
+       * `await`'ten SONRA — efekt gövdesinde senkron `setState` cascading
+       * render tetikliyor ve lint bunu reddediyor. Burada zaten bir
+       * bekleyişin ardından çalışıyor.
+       */
+      if (!cancelled) setBootLoading(false);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // Yalnızca açılış kimliği için; `loadSession` her render'da yeni referans
+    // olmadığı hâlde bağımlılığa eklenirse sohbet her mesajdan sonra yeniden
+    // yüklenirdi.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialSessionId]);
+
+  /** Geçmişten bir sohbeti açar. */
+  const handleSelectSession = useCallback(
+    async (id: string) => {
+      if (id === sessionId) {
+        setSidebarOpen(false);
+        return;
+      }
+
+      setSidebarOpen(false);
+      /**
+       * `push` — `replace` değil: sohbetler arası geçiş kullanıcının yaptığı
+       * bir GEZİNME. Geri tuşu önceki sohbete dönmeli.
+       */
+      syncUrl(id, "push");
+      await loadSession(id);
+    },
+    [loadSession, sessionId, syncUrl],
   );
 
   /** Sıfırdan yeni bir sohbet. */
@@ -343,7 +500,9 @@ export function ChatContainer({
     abortRef.current?.abort();
 
     setSessionId(null);
+    syncUrl(null, "push");
     setStage("GREETING");
+    setTitle(null);
     setMessages(initialMessages);
     setError(null);
     setSidebarOpen(false);
@@ -354,7 +513,114 @@ export function ChatContainer({
      * (Sunucu zaten reddederdi — ama kullanıcıya boşuna umut vermenin âlemi
      * yok.)
      */
-  }, [initialMessages]);
+  }, [initialMessages, syncUrl]);
+
+  /**
+   * ---------------------------------------------------------------------------
+   * Geçmiş satırı eylemleri
+   * ---------------------------------------------------------------------------
+   * Üçü de aynı kalıpta: sunucuya yaz, sonra listeyi tazele. Liste sunucudan
+   * geliyor (bkz. useSessionHistory), yani yerel bir kopyayı elle güncellemek
+   * ikinci bir gerçek kaynak yaratırdı.
+   *
+   * İYİMSER GÜNCELLEME YOK ve bu bilinçli: üç eylem de tek bir isteklik ve
+   * anında dönüyor. Yanlış giden bir sabitlemeyi geri almak, kullanıcıya bir
+   * an için doğruymuş gibi gösterip sonra geri sarmaktan iyi.
+   */
+  const handleRenameSession = useCallback(
+    async (id: string, title: string) => {
+      const response = await fetch(`/api/sessions/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title }),
+      });
+
+      if (!response.ok) throw new Error("Sohbet yeniden adlandırılamadı.");
+      await refresh();
+    },
+    [refresh],
+  );
+
+  const handleTogglePinSession = useCallback(
+    async (id: string, isPinned: boolean) => {
+      const response = await fetch(`/api/sessions/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isPinned }),
+      });
+
+      if (!response.ok) throw new Error("Sohbet sabitlenemedi.");
+      await refresh();
+    },
+    [refresh],
+  );
+
+  /**
+   * Paylaşım bağlantısı üretir ve URL'i döndürür.
+   *
+   * Panoya kopyalamayı ÇAĞIRAN yapıyor (bkz. ChatSidebar): `navigator.clipboard`
+   * yalnızca kullanıcı hareketinin ardından çalışıyor, o hareket de menüdeki
+   * tıklama. Kopyalamayı buraya taşımak araya bir `await` daha sokardı.
+   */
+  const handleShareSession = useCallback(async (id: string) => {
+    const response = await fetch(`/api/sessions/${id}/share`, {
+      method: "POST",
+    });
+
+    if (!response.ok) throw new Error("Paylaşım bağlantısı oluşturulamadı.");
+
+    const data = (await response.json()) as { url?: string };
+
+    /**
+     * Liste tazeleniyor ki `isShared` dolsun ve menü bir sonraki açılışta
+     * "Paylaş" yerine "Bağlantıyı kopyala" + "Paylaşımı kaldır" göstersin.
+     */
+    await refresh();
+
+    return data.url ?? null;
+  }, [refresh]);
+
+  /**
+   * Paylaşımı geri alır.
+   *
+   * Ardından liste TAZELENİYOR: `isShared` oradan geliyor ve tazelenmezse menü
+   * hâlâ "Paylaşımı kaldır" göstermeye devam ederdi — kullanıcı işlemin
+   * gerçekleşmediğini sanırdı.
+   */
+  const handleUnshareSession = useCallback(
+    async (id: string) => {
+      const response = await fetch(`/api/sessions/${id}/share`, {
+        method: "DELETE",
+      });
+
+      if (!response.ok) throw new Error("Paylaşım kaldırılamadı.");
+
+      await refresh();
+    },
+    [refresh],
+  );
+
+  const handleDeleteSession = useCallback(
+    async (id: string) => {
+      const response = await fetch(`/api/sessions/${id}`, { method: "DELETE" });
+      if (!response.ok) throw new Error("Sohbet silinemedi.");
+
+      /**
+       * AÇIK OLAN sohbet silindiyse ekran boş bir dökümle kalmamalı; yeni bir
+       * sohbete düşülüyor. Sıra önemli: önce ekran temizleniyor, sonra liste
+       * tazeleniyor — tersinde silinen sohbet bir kare boyunca açık kalırdı.
+       */
+      if (id === sessionId) handleNewChat();
+
+      /**
+       * `localStorage` listesinden ayrıca düşürmeye gerek yok: özet çekimi
+       * sunucudan dönmeyen kimlikleri kendisi ayıklıyor (bkz.
+       * useSessionHistory, `fetchSummaries`).
+       */
+      await refresh();
+    },
+    [sessionId, handleNewChat, refresh],
+  );
 
   // Hızlı yanıtlar yalnızca son asistan mesajında ve bekleme yokken anlamlıdır.
   const lastMessage = messages.at(-1);
@@ -369,14 +635,105 @@ export function ChatContainer({
    */
   const showWelcomeGate = showGate && !user && !isGuestAccepted;
 
+  /**
+   * HENÜZ KONUŞULMAMIŞ yeni bir sohbet mi?
+   *
+   * Öyleyse akış + alttaki giriş kutusu yerine ORTALANMIŞ açılış düzeni
+   * çiziliyor: selam, ne yaptığımızın özeti ve yazma alanı ekranın ortasında.
+   * Boş bir akışın tepesinde tek bir balon ve en altta bir kutu, ekranın
+   * çoğunu boş bırakıp kullanıcıyı iki ayrı yere baktırıyordu.
+   *
+   * Üç koşulun üçü de gerekli:
+   *   `sessionId === null` — geçmişten açılan boş bir sohbet AÇILIŞ DEĞİLDİR;
+   *                          o sohbetin kimliği var ve akışa dönmeli.
+   *   `messages.length <= 1` — listede yalnızca karşılama mesajı var.
+   *   `!isPending`          — ilk mesaj gönderildiği anda düzen akışa geçsin;
+   *                          yoksa "yazıyor" göstergesi çizilecek yer bulamaz.
+   */
+  const isFreshChat = sessionId === null && messages.length <= 1 && !isPending;
+
+  /** Başlıkta kullanılan hitap; giriş yoksa "Misafir". */
+  const displayName = greetingName(user?.name);
+
   if (showWelcomeGate) {
     return <WelcomeGate onContinueAsGuest={acceptGuest} />;
   }
+
+  /**
+   * Yazma alanı — kilit paneli, giriş kutusu ve sorumluluk notu.
+   *
+   * DEĞİŞKENE ALINDI çünkü iki farklı düzende, iki farklı yerde çiziliyor:
+   * açılışta ortada, sohbet başladıktan sonra altta. İki kez yazılsaydı
+   * ikisinden birine yapılan düzeltme diğerine geçmez ve iki ekran sessizce
+   * ayrışırdı — kilit metni gibi doğruluğu önemli bir şey için kabul edilemez.
+   */
+  const inputBlock = (
+    <>
+      {/*
+        Kilit paneli giriş alanının ÜSTÜNDE: kullanıcı önce neden yazamadığını,
+        sonra yazamadığı alanı görüyor. Tersi sıralamada kapalı bir kutuyla
+        karşılaşıp sebebini aramak zorunda kalırdı.
+      */}
+      {isLocked ? (
+        <div
+          role="status"
+          className="mb-3 flex flex-col gap-3 rounded-xl border border-brand/40 bg-brand/5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-start gap-3">
+            <Lock className="mt-0.5 size-4 shrink-0 text-brand" aria-hidden />
+            <p className="text-sm leading-relaxed">
+              {user
+                ? "Bugünlük arama hakkınız doldu. Yarın tekrar uğrayabilirsiniz."
+                : "Daha fazla hakkınız bulunmamaktadır. Daha fazla ürüne bakmak için Google ile giriş yapınız."}
+            </p>
+          </div>
+
+          {!user && IS_AUTH_CONFIGURED ? (
+            <button
+              type="button"
+              onClick={signInFromLock.signIn}
+              disabled={signInFromLock.isPending}
+              className="shrink-0 rounded-lg bg-brand px-3 py-2 text-xs font-medium text-brand-foreground transition-colors hover:bg-brand-hover disabled:opacity-60"
+            >
+              {signInFromLock.isPending
+                ? "Yönlendiriliyor…"
+                : "Google ile Giriş Yap"}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      <ChatInput
+        isPending={isPending}
+        maxLength={maxChars}
+        disabled={isLocked}
+        onSend={handleSend}
+      />
+
+      {/*
+        Sorumluluk notu — tek cümle.
+
+        Kısaltılmadan önce iki şey söylüyordu: ürün seçimi/gerekçesi yapay zeka
+        üretimi olduğu için yanılabilir, VE fiyatlar pazaryerlerinden çekildiği
+        için anlık olmayabilir. İkincisi bilinçli olarak düşürüldü; kutunun
+        altındaki üç satırlık uyarı, her ekranda okunmayan bir duvar hâline
+        gelmişti.
+
+        Fiyatın değişebileceği artık burada YAZMIYOR. Söylenmesi gerekirse
+        doğru yer ürün kartı: uyarı, fiyatın kendisinin yanında dururken
+        okunur (bkz. components/chat/ProductCard.tsx).
+      */}
+      <p className="mt-2 text-center text-[11px] leading-relaxed text-muted">
+        BioMatch bir yapay zeka asistanı olduğu için hata yapabilir.
+      </p>
+    </>
+  );
 
   return (
     <div className={cn("flex h-dvh", className)}>
       <ChatSidebar
         sessions={sessions}
+        historyFailed={historyFailed}
         activeId={sessionId}
         user={user}
         isOpen={isSidebarOpen}
@@ -386,6 +743,11 @@ export function ChatContainer({
         onClose={() => setSidebarOpen(false)}
         onToggleCollapse={toggleCollapse}
         onOpenSettings={() => setSettingsOpen(true)}
+        onRename={handleRenameSession}
+        onTogglePin={handleTogglePinSession}
+        onDelete={handleDeleteSession}
+        onShare={handleShareSession}
+        onUnshare={handleUnshareSession}
       />
 
       <SettingsDialog
@@ -393,6 +755,17 @@ export function ChatContainer({
         isOpen={isSettingsOpen}
         onClose={() => setSettingsOpen(false)}
       />
+
+      {/*
+        Geri bildirim düğmesi — sağ altta sabit.
+
+        `showGate` ile birlikte kapanıyor: gömülü sürüm (`/embed`) üçüncü taraf
+        sitelerde iframe içinde çalışıyor ve orada giriş yok, dolayısıyla
+        gönderilemeyecek bir düğme göstermek anlamsız olurdu.
+      */}
+      {showGate ? (
+        <FeedbackDialog isSignedIn={user !== null} sessionId={sessionId} />
+      ) : null}
 
       {/* `min-w-0`: uzun ürün adları esnek sütunu taşırmasın. */}
       <div className="flex min-w-0 flex-1 flex-col">
@@ -405,7 +778,7 @@ export function ChatContainer({
         `h-14` kenar çubuğunun başlık yüksekliğiyle AYNI — ikisi farklı olsaydı
         logo ile sohbet başlığı aynı hizada durmaz, arayüz eğri görünürdü.
       */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface/80 px-3 backdrop-blur-sm sm:px-4">
+      <header className="relative flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface/80 px-3 backdrop-blur-sm sm:px-4">
         <div className="flex min-w-0 items-center gap-2">
           {/* Yalnızca mobilde: çekmeceyi açar. */}
           <button
@@ -425,20 +798,79 @@ export function ChatContainer({
             BioMatch
           </span>
 
-          <div className="hidden md:block">
+          {/*
+            Aşama göstergesi sol kenara YASLANMIYOR — sağ gruptaki `lg:mr-20`
+            ile aynı miktarda içeri çekiliyor. Başlık böylece iki uçtan eşit
+            payla duruyor; biri kenara yapışık, diğeri içeride kalsaydı şerit
+            eğri görünürdü.
+
+            Eşik yine `lg:`: 768'de kenar çubuğu düşüldükten sonra başlığa 480
+            piksel kalıyor ve gösterge (224) + sağdaki düğmeler o genişlikte
+            zaten sınırda — oraya 80 piksel daha eklemek taşırırdı.
+          */}
+          <div className="hidden md:block lg:ml-20">
             <StageProgress current={stage} />
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
+        {/*
+          Eylem grubu sağ kenara YASLANMIYOR — geniş ekranda içeri çekiliyor.
+
+          `lg:` altında sabit: 80 + 96 piksellik boşluk, dar bir başlıkta
+          "Geçici sohbet"i ezip aşama göstergesinin üstüne bindirirdi. Eşik
+          `md:` değil `lg:`: 768'de kenar çubuğu (288px) düşüldükten sonra
+          başlığa 480 piksel kalıyor ve o genişlikte bu boşluklar sığmıyor.
+        */}
+        {/*
+          SOHBET BAŞLIĞI — başlığın tam ortasında.
+
+          MUTLAK KONUMLU, akışın parçası değil: iki yandaki gruplar farklı
+          genişlikte (solda aşama göstergesi, sağda üç kontrol). Akışa
+          konsaydı "orta" o iki grubun arasında kalan boşluğun ortası olurdu,
+          şeridin ortası değil — istenen tam olarak şeridin ortası.
+
+          `xl:` ALTINDA GİZLİ ve bu bir tercih değil zorunluluk: 1280'in
+          altında ortadaki 200 piksel, solda aşama göstergesinin sağda da
+          "Geçici sohbet"in üstüne biniyor (ölçüldü). Dar ekranda başlığı
+          göstermemek, iki metnin üst üste binmesinden iyi.
+
+          `pointer-events-none`: metin dekoratif, altındaki hiçbir şeyi
+          tıklanamaz hâle getirmemeli.
+        */}
+        {title ? (
+          <span
+            title={capitalizeTr(title)}
+            className={cn(
+              /**
+               * Azami genişlik ekranla birlikte açılıyor. 1280'de 200 piksel
+               * denendi: uzun bir etiket "Geçici sohbet"e 7 piksel kalana
+               * kadar yaklaşıyordu (ölçüldü). 180 o payı rahatlatıyor;
+               * 1536'dan sonra yer bollaştığı için sınır gevşiyor ve uzun
+               * kategori adları kırpılmadan sığıyor.
+               */
+              "pointer-events-none absolute left-1/2 hidden max-w-[180px]",
+              "-translate-x-1/2 truncate text-sm font-medium xl:block 2xl:max-w-xs",
+            )}
+          >
+            {capitalizeTr(title)}
+          </span>
+        ) : null}
+
+        <div className="flex shrink-0 items-center gap-1 lg:mr-20">
           {/*
             GEÇİCİ SOHBET.
 
-            Etiket "geçici" ama vaat DAR ve başlıkta (`title`) açıkça yazıyor:
-            sohbet geçmiş listende görünmez — sunucudan silinmez. Bu ayrım
-            şart. "Geçici" kelimesi bu tür uygulamalarda yaygın olarak
-            "hiç saklanmıyor" anlamında kullanılıyor; sakladığımız bir şeyi
-            öyle adlandırıp susmak kullanıcıyı yanıltmak olurdu.
+            İpucu (`title`) YALNIZCA yapılan işi söylüyor: sohbet geçmiş
+            listende görünmez. Vaadin bu kadar dar kalması bilinçli —
+            uygulamanın gerçekten yaptığı şey bu (bkz. lib/chat/session-store.ts,
+            listeleme sorgusuna eklenen `isTemporary: false` filtresi).
+
+            Eskiden cümlenin devamında "Sunucuda saklanmaya devam eder."
+            yazıyordu; kaldırıldı. Kalan cümle hâlâ DOĞRU, yalnızca daha az
+            şey söylüyor. Buraya listede görünmemenin ötesinde bir güvence
+            (silinme, saklanmama) yazılmamalı: "geçici" kelimesi bu tür
+            uygulamalarda yaygın olarak "hiç saklanmıyor" anlamında okunuyor
+            ve sakladığımız bir şey için öyle bir söz vermek yanıltıcı olurdu.
 
             Yalnızca sohbet BAŞLAMADAN önce değiştirilebilir: sunucu bayrağı
             oturum kurulurken okuyor, sonradan basmak sessizce hiçbir şey
@@ -452,7 +884,7 @@ export function ChatContainer({
             title={
               sessionId !== null
                 ? "Geçici sohbet yalnızca yeni bir sohbet başlatmadan önce açılabilir"
-                : "Geçici sohbet: geçmiş listende görünmez. Sunucuda saklanmaya devam eder."
+                : "Geçici Sohbet: geçmiş listende görünmez."
             }
             className={cn(
               "flex items-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium transition-colors",
@@ -486,7 +918,30 @@ export function ChatContainer({
             <SquarePen className="size-4" aria-hidden />
           </button>
 
-          <ThemeToggle className="rounded-lg p-2 text-muted transition-colors hover:bg-surface-muted hover:text-foreground" />
+          {/*
+            Tema anahtarı sağ üstte, eskiden sade ikon düğmesinin durduğu yerde.
+
+            `scale` ZORUNLU: anahtarın doğal ölçüsü 64px, başlık ise `h-14`
+            (56px). Ölçeksiz konsaydı ya başlığı taşardı ya da başlığı
+            büyütmek gerekirdi — ikincisi sohbet akışından kalıcı olarak yer
+            götürür ve kenar çubuğunun başlık hizasını da bozardı (ikisinin
+            aynı yükseklikte olması şart, bkz. yukarıdaki not).
+
+            0.75 → 78×48px. Başlığın izin verdiği üst sınıra yakın: 56px'lik
+            şeritte üstte ve altta 4'er piksel kalıyor. Daha da büyütmek için
+            başlığı yükseltmek gerekirdi ve o zaman kenar çubuğunun başlığı da
+            birlikte yükselmeliydi (ikisinin aynı hizada olması şart).
+
+            `ml-2` sarmalayıcının `gap-1`ine EKLENİYOR: "Geçici sohbet" ile
+            arasında 4px yerine 12px kalıyor. Ölçek büyüdükçe anahtar optik
+            olarak ağırlaştı ve 4px'te komşu düğmeye yapışık duruyordu.
+
+            `lg:ml-24` ise dar bir boşluk değil, KASITLI bir ayrım: geniş
+            ekranda "Geçici sohbet" sohbete ait bir ayar, tema ise uygulamaya
+            ait. Yan yana yapışık durduklarında tek bir düğme kümesi gibi
+            okunuyorlardı. Dar ekranda kalkıyor — orada her piksel gerekli.
+          */}
+          <CinematicThemeSwitcher scale={0.75} className="ml-2 lg:ml-24" />
         </div>
       </header>
 
@@ -495,6 +950,114 @@ export function ChatContainer({
         <StageProgress current={stage} />
       </div>
 
+      {isBootLoading ? (
+        /*
+          --- AÇILIŞTA DÖKÜM BEKLENİYOR ---
+          `/c/{id}` ile doğrudan girildi ve mesajlar henüz gelmedi. Ne açılış
+          ekranı ne de yarım bir döküm çiziliyor; ikisi de kullanıcıya bir
+          anlığına YANLIŞ bir şey göstermek olurdu.
+        */
+        <div className="flex flex-1 items-center justify-center px-4">
+          <span className="text-sm text-muted" role="status">
+            Sohbet yükleniyor…
+          </span>
+        </div>
+      ) : isFreshChat ? (
+        /*
+          --- AÇILIŞ DÜZENİ ---
+          Selam, özet ve yazma alanı dikeyde ORTADA.
+
+          `justify-center` + `overflow-y-auto` birlikte: içerik sığdığında
+          ortalanıyor, sığmadığında (alçak pencere, klavye açık telefon)
+          kaydırılabiliyor. Yalnızca ortalama olsaydı taşan içeriğin üstü
+          erişilemez hâle gelirdi — `justify-center` taşmayı iki uçtan birden
+          kırpar ve kaydırma o kısmı geri getiremez. `my-auto` ile ortalamak bu
+          tuzağa düşmüyor.
+        */
+        <div className="scrollbar-thin relative flex flex-1 overflow-y-auto overscroll-contain px-4 py-6 sm:px-6">
+          {/*
+            ARKA IŞIK — dekoratif, `aria-hidden`.
+
+            `inset-0` ile sınırlı, negatif kenar payı YOK: bu kap `overflow-y`
+            taşıması yönetiyor ve tek eksene taşma kuralı vermek diğerini de
+            `auto` yapıyor. Hâle yanlara taşsaydı ekranın altında sebepsiz bir
+            yatay kaydırma çubuğu belirirdi. Yayılma hissi gradyanın kendi
+            yumuşak durakları ile veriliyor.
+          */}
+          {/*
+            `data-temporary`: renk kararı CSS'te (bkz. app/globals.css).
+            Sınıf yerine öznitelik, çünkü bu bir görünüm varyantı değil bir
+            DURUM — ve durum okunabilir kalsın: tarayıcıda öğeye bakan biri
+            kipin açık olduğunu görüyor.
+          */}
+          <div
+            className="hero-glow absolute inset-0 z-0"
+            data-temporary={isTemporary ? "true" : "false"}
+            aria-hidden
+          />
+
+          {/*
+            `relative z-10`: hâle mutlak konumlu, içerik ise akışta. Konumlanmış
+            eleman akıştaki kardeşinin ÜSTÜNE boyanır — z-index verilmeseydi
+            ışık metnin önüne geçer ve selamı puslandırırdı.
+          */}
+          <div className="relative z-10 mx-auto my-auto w-full max-w-2xl">
+            <div className="mb-6 flex flex-col gap-3 text-center">
+              <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
+                Merhaba {displayName}, ben BioMatch.
+              </h1>
+
+              <p className="text-sm leading-relaxed text-muted">
+                {WELCOME_BODY}
+              </p>
+
+              {/*
+                Geçici kip açıkken beliren not. Simge başlıktaki düğmenin
+                simgesiyle AYNI — kullanıcı bu satırı hangi düğmenin
+                getirdiğini aramak zorunda kalmasın.
+
+                `role="status"`: kip klavyeyle de açılabiliyor ve o durumda
+                ekranda beliren tek şey bu satır. Duyurulmasaydı ekran okuyucu
+                kullanıcısı düğmeye bastığında hiçbir geri bildirim almazdı.
+              */}
+              {isTemporary ? (
+                <p
+                  role="status"
+                  className="flex items-center justify-center gap-1.5 text-xs text-muted"
+                >
+                  <EyeOff className="size-3.5 shrink-0" aria-hidden />
+                  Geçici sohbet, geçmişe kaydedilmez ve belleğe yansıtılmaz.
+                </p>
+              ) : null}
+            </div>
+
+            {inputBlock}
+
+            {/*
+              Hazır seçenekler giriş kutusunun ALTINDA. Akıştaki sıralamanın
+              tersi ve bilinçli: burada kutu ekranın odağı, seçenekler ona
+              alternatif. Üste konsaydı kullanıcı önce hazır cevapları okur,
+              yazma alanını sonra fark ederdi.
+            */}
+            {quickReplies.length > 0 ? (
+              <div className="mt-5">
+                <QuickReplies
+                  options={quickReplies}
+                  disabled={isPending}
+                  onSelect={handleSend}
+                />
+              </div>
+            ) : null}
+
+            {error ? (
+              <p role="alert" className="mt-4 text-center text-sm text-red-500">
+                {error}
+              </p>
+            ) : null}
+          </div>
+        </div>
+      ) : (
+        <>
       {/* --- Mesaj akışı --- */}
       <div
         ref={scrollRef}
@@ -566,68 +1129,10 @@ export function ChatContainer({
         görsel kabuğu gitti.
       */}
       <div className="shrink-0 px-4 pb-3 pt-2 sm:px-6">
-        <div className="mx-auto w-full max-w-3xl">
-          {/*
-            Kilit paneli giriş alanının ÜSTÜNDE: kullanıcı önce neden
-            yazamadığını, sonra yazamadığı alanı görüyor. Tersi sıralamada
-            kapalı bir kutuyla karşılaşıp sebebini aramak zorunda kalırdı.
-          */}
-          {isLocked ? (
-            <div
-              role="status"
-              className="mb-3 flex flex-col gap-3 rounded-xl border border-brand/40 bg-brand/5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
-            >
-              <div className="flex items-start gap-3">
-                <Lock
-                  className="mt-0.5 size-4 shrink-0 text-brand"
-                  aria-hidden
-                />
-                <p className="text-sm leading-relaxed">
-                  {user
-                    ? "Bugünlük arama hakkınız doldu. Yarın tekrar uğrayabilirsiniz."
-                    : "Daha fazla hakkınız bulunmamaktadır. Daha fazla ürüne bakmak için Google ile giriş yapınız."}
-                </p>
-              </div>
-
-              {!user && IS_AUTH_CONFIGURED ? (
-                <button
-                  type="button"
-                  onClick={signInFromLock.signIn}
-                  disabled={signInFromLock.isPending}
-                  className="shrink-0 rounded-lg bg-brand px-3 py-2 text-xs font-medium text-brand-foreground transition-colors hover:bg-brand-hover disabled:opacity-60"
-                >
-                  {signInFromLock.isPending
-                    ? "Yönlendiriliyor…"
-                    : "Google ile Giriş Yap"}
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-
-          <ChatInput
-            isPending={isPending}
-            maxLength={maxChars}
-            disabled={isLocked}
-            onSend={handleSend}
-          />
-          {/*
-            Sorumluluk notu iki ayrı şeyi söylüyor ve ikisi de gerekli:
-
-              1. FİYAT — kaynaktan çekiliyor, anlık olmayabilir.
-              2. ASİSTAN — yapay zeka üretimi; ürün seçimi ve gerekçeler
-                 hatalı olabilir.
-
-            İkincisi olmadan kullanıcı, asistanın ürün hakkında söylediklerini
-            doğrulanmış bilgi sanıyor. Oysa seçimi ve gerekçeyi bir dil modeli
-            yazıyor — yanılabilir.
-          */}
-          <p className="mt-2 text-center text-[11px] leading-relaxed text-muted">
-            Yapay zeka destekli bir asistandır; ürün önerileri ve açıklamaları
-            hatalı olabilir. Fiyatlar pazaryerlerinden alınır ve değişebilir.
-            Satın almadan önce ürün sayfasını kontrol edin.
-          </p>
-        </div>
+        <div className="mx-auto w-full max-w-3xl">{inputBlock}</div>
       </div>
+        </>
+      )}
       </div>
     </div>
   );

@@ -63,9 +63,22 @@ export async function GET(request: Request): Promise<Response> {
     console.error("[sessions] Liste okunamadı.", cause);
 
     /**
-     * Geçmiş okunamazsa BOŞ liste döner, hata değil: kenar çubuğu ikincil bir
-     * özellik, sohbetin kendisini engellememeli.
+     * HATA, BOŞ LİSTE DEĞİL.
+     *
+     * Burası bir dönem `{ sessions: [] }` dönüyordu ve gerekçesi makuldü:
+     * kenar çubuğu ikincil bir özellik, sohbetin kendisini engellememeli. Ama
+     * bedeli ağır çıktı — "hiç sohbetin yok" ile "sohbetlerin okunamadı" aynı
+     * ekrana dönüşüyordu (gözlemlendi 2026-07-29: veritabanında `is_pinned`
+     * kolonu eksikken kullanıcı 17 sohbetinin SİLİNDİĞİNİ sandı; kayıp yoktu,
+     * sorgu patlıyordu).
+     *
+     * Veri kaybı sanılan bir arıza, arıza sanılan bir veri kaybından çok daha
+     * pahalıya mal olur. Sohbet akışı yine engellenmiyor: bu uç nokta yalnızca
+     * kenar çubuğunu besliyor, `/api/chat` bundan bağımsız çalışıyor.
      */
-    return NextResponse.json({ sessions: [] } satisfies SessionListResponse);
+    return NextResponse.json(
+      { error: "Sohbet geçmişi şu anda okunamıyor." },
+      { status: 503 },
+    );
   }
 }

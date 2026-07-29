@@ -94,6 +94,7 @@ model User {
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   chatSessions ChatSession[]
+  feedback     Feedback[]
 
   @@map("users")
 }
@@ -120,6 +121,25 @@ model ChatSession {
   /// yaygın olarak "sunucuda tutulmuyor" anlamında kullanılıyor; sakladığımız
   /// bir şeyi öyle adlandırıp susmak kullanıcıyı yanıltmak olurdu.
   isTemporary Boolean @default(false) @map("is_temporary")
+
+  /// Kullanıcı bu sohbeti listenin başına sabitledi mi?
+  ///
+  /// Sıralamayı DEĞİŞTİRİR ama filtrelemez: sabitlenmiş sohbetler `updatedAt`
+  /// sırasının önüne geçer, kendi aralarında yine tarihe göre dizilir
+  /// (bkz. lib/chat/session-store.ts, `summaries`).
+  isPinned Boolean @default(false) @map("is_pinned")
+
+  /// Herkese açık paylaşım anahtarı; paylaşılmamışsa null.
+  ///
+  /// AYRI BİR ANAHTAR, `id` DEĞİL. Oturum kimliği sohbete yazma yetkisi olan
+  /// tarafın elindeki değer; onu paylaşmak, bağlantıyı alan herkese aynı
+  /// kimliği vermek olurdu. Ayrı anahtar sayesinde paylaşım TEK YÖNLÜ ve
+  /// GERİ ALINABİLİR: alan silinince bağlantı ölür, sohbet durur.
+  ///
+  /// Bu alan bu adımda YALNIZCA şemada var; paylaşım akışı sonraki adımda
+  /// gelecek. Şimdiden eklenmesinin tek sebebi kullanıcının SQL göçünü iki
+  /// kez çalıştırmak zorunda kalmaması.
+  shareToken String? @unique @map("share_token")
 
   /// Durum makinesinin bulunduğu aşama.
   stage ConversationStage @default(GREETING)
@@ -296,6 +316,38 @@ model SearchCache {
   /// Bayat kayıtları toplu temizlemek için.
   @@index([expiresAt])
   @@map("search_cache")
+}
+
+/// Kullanıcı geri bildirimi.
+///
+/// GİRİŞ ZORUNLU: `userId` boş olamaz. Misafirin gönderdiği bir metne
+/// dönülemez, sahibi belirlenemez ve günlük sınırı da yalnızca IP'ye
+/// dayanabilirdi — CGNAT arkasında bu, bir kişinin bütün bir ağı susturması
+/// demek olurdu.
+///
+/// SAKLAMA: bu satırlar 30 günlük temizlikte SİLİNMEZ (bkz. lib/chat/purge.ts).
+/// Geri bildirim, sohbet gibi geçici bir kayıt değil; okunup üzerine iş
+/// yapılacak bir girdi.
+model Feedback {
+  id String @id @default(uuid(7)) @db.Uuid
+
+  /// Gönderen. Kullanıcı silinirse geri bildirimi de silinir.
+  userId String @map("user_id") @db.Uuid
+
+  /// Hangi sohbetteyken yazıldı. Bağlam için değerli ama ZORUNLU DEĞİL:
+  /// kullanıcı hiç sohbet açmadan da yazabilir.
+  sessionId String? @map("session_id") @db.Uuid
+
+  message String @db.Text
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// "Bu kullanıcı bugün kaç tane gönderdi" sorgusu için — günlük sınır
+  /// ayrı bir sayaç tablosu yerine bu satırların kendisiyle ölçülüyor.
+  @@index([userId, createdAt])
+  @@map("feedback")
 }
 
 /// Pazaryerlerinden çekilen ürün verisinin önbelleği.

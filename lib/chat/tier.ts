@@ -93,6 +93,26 @@ export const TIER_LIMITS: Record<UserTier, TierLimits> = {
 };
 
 /**
+ * Kimlik sorusu muafiyeti — "BioMatch nedir?" için tek seferlik hak.
+ *
+ * Arama hakkı bitmiş kullanıcı bu soruyu BİR KEZ sorabiliyor (bkz.
+ * app/api/chat/route.ts — erken kapı). Ayrı bir `TierLimits` olmasının sebebi,
+ * `consumeQuota`nın hazır ve atomik sayacını yeniden kullanabilmek; sayaç ayrı
+ * bir ad alanında tutuluyor, arama hakkına dokunmuyor.
+ *
+ * `window: "lifetime"` kasıtlı: günlük olsaydı muafiyet her gün tazelenir ve
+ * "bir kereliğine" sözü tutulmazdı.
+ *
+ * `maxMessageChars` bu sayaçta kullanılmıyor; alan arayüz için değil tip için
+ * dolduruldu ve katmanın kendi sınırı zaten daha önce uygulanıyor.
+ */
+export const ABOUT_GRANT: TierLimits = {
+  searches: 1,
+  window: "lifetime",
+  maxMessageChars: 0,
+};
+
+/**
  * Yönetici hesapların listesi — `ADMIN_EMAILS`, virgülle ayrılmış.
  *
  * NEDEN BU SEFER ORTAM DEĞİŞKENİ SERBEST:

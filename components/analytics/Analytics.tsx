@@ -50,7 +50,23 @@ export function Analytics() {
 
   return (
     <Script
-      id="clarity"
+      /**
+       * KİMLİK "clarity" OLAMAZ.
+       *
+       * HTML'de `id` verilen her element, `window` üzerinde aynı adla bir
+       * global olarak da erişilebilir hâle gelir (adlandırılmış erişim). Bu
+       * etiketin kimliği "clarity" olduğunda `window.clarity`, Clarity'nin
+       * kuyruk fonksiyonu değil BU SCRIPT ELEMENTİ oluyordu.
+       *
+       * Aşağıdaki kod parçası da tam olarak buna takılıyordu:
+       *
+       *   c[a] = c[a] || function(){...}   // zaten "dolu" -> atama yapılmıyor
+       *   window.clarity("consent")        // TypeError: not a function
+       *
+       * Teşhisi zor bir hataydı: kod parçası Microsoft'un resmî hâli, tek
+       * başına doğru; hatayı yaratan şey bizim ona verdiğimiz kimlikti.
+       */
+      id="ms-clarity"
       /**
        * `afterInteractive`: sayfa etkileşime hazır olduktan sonra yüklenir.
        * `beforeInteractive` olsaydı analitik, kullanıcının ilk mesajını

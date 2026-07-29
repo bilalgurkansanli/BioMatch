@@ -77,6 +77,23 @@ export interface ConversationState {
    */
   requestedCount?: number | null;
   /**
+   * Bekleyen soru ÜST ÜSTE kaç turdur cevapsız kaldı.
+   *
+   * Bu alan bir hatanın izidir: kullanıcı "ikisi de" yazdığında cevap
+   * çözülemiyor, durum değişmiyor ve asistan AYNI mesajı harfi harfine tekrar
+   * basıyordu. Kullanıcı açısından uygulama donmuş görünüyor — ne anlaşıldığını
+   * ne de ne yapması gerektiğini öğreniyor, hiçbir çıkış yolu yok.
+   *
+   * Sayaç iki davranışı besliyor (bkz. `questionMessage`, `MAX_ANSWER_MISSES`):
+   *   1 → soru anlaşılmadığı SÖYLENEREK ve seçenekler açıkça yazılarak sorulur
+   *   2 → soru atlanır, tercih "farketmez" sayılır ve akış devam eder
+   *
+   * Cevap alınınca ya da kategori değişince sıfırlanır. Kalıcı olması şart:
+   * durum her istekte veritabanından yeniden kuruluyor, bellekte tutulan bir
+   * sayaç ikinci mesajda sıfırlanmış olurdu.
+   */
+  missedAnswers?: number;
+  /**
    * SON turda gösterilen ürünlerin kısa hâli.
    *
    * Neden state'te duruyor: kullanıcı listeyi gördükten sonra onun HAKKINDA
@@ -183,6 +200,48 @@ export function cheaperThreshold(state: ConversationState): number | null {
 const PRIORITY_KEY = "priority";
 
 /**
+ * "Tercihim yok" anlamına gelen, HER soru için geçerli cevap değeri.
+ *
+ * Neden gerekli: seçenekler kapalı bir küme ve kullanıcının "ikisi de",
+ * "farketmez", "sen seç" demesi bu kümenin dışında kalıyordu. Cevap
+ * doğrulamadan geçemiyor, soru cevapsız sayılıyor ve tekrar soruluyordu —
+ * kullanıcı geçerli bir şey söylediği hâlde ilerleyemiyordu.
+ *
+ * Değer bilerek `"any"`: aşağı akış bunu ZATEN nötr biliyor ve filtreye
+ * çevirmiyor (bkz. lib/products/query.ts ve lib/products/akakce-filter.ts,
+ * `NEUTRAL_VALUES`). Yeni bir değer uydursaydık "ikisi de" diyen kullanıcı bu
+ * kez hiçbir ürünün eşleşmediği bir filtreye çarpardı — daha sessiz bir hata.
+ *
+ * `BUDGET_QUESTION` de aynı değeri kullanıyor; oradaki anlamı "bütçe sınırım
+ * yok" ve `pendingQuestion` bunu böyle okuyor.
+ */
+export const NO_PREFERENCE = "any";
+
+/**
+ * Bir soru kaç tur cevapsız kalınca ATLANIR.
+ *
+ * 2 seçildi çünkü 1 fazla acele, 3 fazla inatçı: ilk anlaşılmama gerçekten
+ * kullanıcının ifadesinden kaynaklanmış olabilir ve seçenekleri açıkça yazan
+ * ikinci deneme çoğu zaman çözüyor. Üçüncü kez sormak ise kullanıcının
+ * cevaplamak istemediği bir soruyu dayatmak olur.
+ *
+ * Atlamanın bedeli küçük: cevap `NO_PREFERENCE` oluyor, yani o boyutta filtre
+ * uygulanmıyor. Alternatif — sonsuza kadar sormak — kullanıcıyı tamamen
+ * kilitliyordu.
+ */
+export const MAX_ANSWER_MISSES = 2;
+
+/**
+ * "Farketmez" hızlı yanıtının etiketi.
+ *
+ * Yalnızca ANLAŞILMAYAN turda sunuluyor, her soruda değil: her soruya bir
+ * "farketmez" düğmesi koymak, kullanıcıyı düşünmeden geçmeye davet ederdi ve
+ * cevapsız her boyut daha kötü bir ürün listesi demek. Ama tıkanan kullanıcıya
+ * çıkış yolu göstermek başka bir şey.
+ */
+const FARKETMEZ_REPLY = "Farketmez";
+
+/**
  * Bütçe sorusu. Serbest metinle de cevaplanabildiği için seçenekler yalnızca
  * hızlı yanıt olarak sunulur; asıl çözümleme `understand()` içinde yapılır.
  */
@@ -287,7 +346,42 @@ export function applyUnderstanding(
   }
 
   if (understanding.budgetIrrelevant) {
-    preferences[BUDGET_QUESTION.id] = "any";
+    preferences[BUDGET_QUESTION.id] = NO_PREFERENCE;
+  }
+
+  /**
+   * Soru soruldu ama cevap ÇÖZÜLEMEDİ mi?
+   *
+   * "Çözülemedi" dar tanımlı — aşağıdaki hiçbiri sayılmaz:
+   *   - kullanıcı bilgi sordu (`question`): akış zaten cevap verip devam ediyor
+   *   - bütçe söyledi: bu da bir ilerleme, soru boşa gitmedi
+   *   - kategori değiştirdi: soru artık geçersiz, sayacın anlamı kalmadı
+   *
+   * Bu ayrım olmadan sayaç meşru turlarda da artar ve kullanıcı hiç hata
+   * yapmadan sorusu atlanmış olurdu.
+   */
+  const missedThisTurn =
+    asked !== null &&
+    understanding.answer === null &&
+    understanding.question === null &&
+    understanding.categoryLabel === null &&
+    !understanding.budgetIrrelevant &&
+    understanding.budgetMin === null &&
+    understanding.budgetMax === null;
+
+  const missedAnswers = missedThisTurn ? (state.missedAnswers ?? 0) + 1 : 0;
+
+  /**
+   * Eşiğe gelindiyse soru ATLANIR: tercih yokmuş sayılır ve akış ilerler.
+   *
+   * Burada bilerek `preferences` yazılıyor, soru listesinden çıkarılmıyor —
+   * `pendingQuestion` "cevabı olan soruyu sorma" kuralıyla çalışıyor, yani
+   * cevabı doldurmak soruyu kapatmanın doğal yolu. Ayrıca `NO_PREFERENCE`
+   * aşağı akışta nötr olduğu için ürün filtresine dönüşmüyor.
+   */
+  const giveUp = asked !== null && missedAnswers >= MAX_ANSWER_MISSES;
+  if (giveUp) {
+    preferences[asked.id] = NO_PREFERENCE;
   }
 
   /**
@@ -334,6 +428,11 @@ export function applyUnderstanding(
      * bakıyorsa, mouse listesi hakkında soru sormuyor demektir.
      */
     lastRecommendations: categoryChanged ? [] : (state.lastRecommendations ?? []),
+    /**
+     * Soru atlandıysa sayaç da sıfırlanır: sıradaki soru temiz bir sayfayla
+     * başlamalı, önceki sorunun başarısızlığını devralmamalı.
+     */
+    missedAnswers: categoryChanged || giveUp ? 0 : missedAnswers,
   };
 }
 
@@ -354,6 +453,53 @@ export function categoryPrompt(failedToUnderstand: boolean): {
     content: failedToUnderstand
       ? "Ne aradığını tam çözemedim. Ürün adını yazar mısın? Örneğin:"
       : "Hangi ürünü arıyorsun? Ürün adını yazman yeterli.",
+    quickReplies: CATEGORY_EXAMPLES,
+  };
+}
+
+/**
+ * "BioMatch nedir?" türü kimlik sorularına verilen yanıt.
+ *
+ * Konu dışı yanıtından AYRI bir metin olmak zorundaydı: kullanıcı asistanın ne
+ * olduğunu sorduğunda "ben yalnızca alışverişte yardımcı olabiliyorum" demek,
+ * sorulan soruyu cevaplamadan geri çevirmek oluyordu — hem kaba hem de
+ * kullanıcının uygulamayı anlamasını engelliyor.
+ *
+ * Sayılar `TIER_LIMITS`ten okunuyor; burada elle yazılsaydı limit değiştiğinde
+ * asistan yanlış bilgi vermeye devam ederdi.
+ *
+ * @param tier Soruyu soran kullanıcının katmanı — kendi hakkını görsün.
+ */
+export function aboutMessage(tier: UserTier): {
+  content: string;
+  quickReplies: string[];
+} {
+  const limits = TIER_LIMITS[tier];
+
+  const quota =
+    tier === "guest"
+      ? `Misafir olarak ${limits.searches} arama yapabilirsin; bu hak ` +
+        `yenilenmiyor. Google ile giriş yaparsan günde ` +
+        `${TIER_LIMITS.member.searches} arama hakkın olur ve sohbetlerin kaydedilir.`
+      : `Günde ${limits.searches} arama hakkın var ve sohbetlerin kaydediliyor.`;
+
+  return {
+    content:
+      "Ben BioMatch — yapay zekâ destekli bir alışveriş asistanıyım.\n\n" +
+      "Ne aradığını söylüyorsun, ihtiyacını netleştirmek için birkaç kısa soru " +
+      "soruyorum (kullanım amacı, öncelik, bütçe). Sonra Türkiye'deki fiyat " +
+      "karşılaştırma ve satış sitelerinden güncel ürünleri toplayıp senin " +
+      "cevaplarına göre eliyorum ve en uygun 3–6 ürünü fiyat/performans " +
+      "sırasıyla gösteriyorum. Aynı ürün başka mağazada daha ucuzsa onu da " +
+      "belirtiyorum.\n\n" +
+      /**
+       * Buraya "komisyon almıyorum" gibi bir TİCARİ iddia yazılmadı: bu koda
+       * değil iş modeline bağlı bir söz ve yarın ortaklık bağlantısı eklenirse
+       * asistan farkında olmadan yalan söylemeye başlar.
+       */
+      "Ürünleri ben satmıyorum; karşılaştırıp satıcının sayfasına yönlendiriyorum.\n\n" +
+      quota +
+      "\n\nBaşlamak için aradığın ürünün adını yazman yeterli.",
     quickReplies: CATEGORY_EXAMPLES,
   };
 }
@@ -431,6 +577,37 @@ export function questionMessage(
     plan.questions.length > 0 &&
     question.id === plan.questions[0].id;
 
+  /**
+   * ÖNCEKİ TUR ANLAŞILMADIYSA mesaj değişir.
+   *
+   * Aynı metni harfi harfine tekrar basmak, kullanıcının gözünde uygulamanın
+   * donması demekti: bir şey yazıyor, ekranda tıpatıp aynı cümle beliriyor, ne
+   * anlaşılmadığını da ne yapması gerektiğini de öğrenemiyor. Ekrandaki hata
+   * tam olarak buydu ("ikisi de" -> aynı soru).
+   *
+   * Yeni metin üç şeyi birden yapıyor: anlaşılmadığını SÖYLÜYOR, seçenekleri
+   * metnin içinde açıkça YAZIYOR (hızlı yanıt düğmelerini görmemiş ya da
+   * kullanamayan kullanıcı için) ve çıkış yolunu gösteriyor.
+   */
+  const misunderstood = (state.missedAnswers ?? 0) > 0;
+
+  if (misunderstood) {
+    const choices = question.options.map((option) => option.label).join(" / ");
+
+    return {
+      content:
+        `Bunu tam anlayamadım. ${question.prompt}\n\n` +
+        `Şunlardan birini seçebilirsin: ${choices}. ` +
+        `Fark etmiyorsa "farketmez" yazman da yeterli.`,
+      quickReplies: [
+        ...question.options.map((option) => option.label),
+        FARKETMEZ_REPLY,
+      ],
+    };
+  }
+
+  // İlk soruyu sorarken kategoriyi teyit et; kullanıcı yanlış anlaşılmayı
+  // hemen fark etsin.
   const prefix = isFirstQuestion && plan ? `Harika, ${plan.label} bakıyoruz. ` : "";
 
   /**

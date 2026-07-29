@@ -107,9 +107,22 @@ function salt(): string {
 export function quotaIdentity(input: {
   userId: string | null;
   clientKey: string;
+  /**
+   * Sayacın AD ALANI. Aynı kişi için birbirinden bağımsız sayaçlar tutmayı
+   * sağlar: arama hakkı bittiğinde kimlik sorusu muafiyetinin de bitmiş
+   * sayılmaması gerekiyor (bkz. app/api/chat/route.ts — erken kapı).
+   *
+   * Varsayılan `"search"` HİÇ önek eklemiyor. Eklenseydi üretimdeki bütün
+   * özetler değişir ve herkesin harcanmış hakkı bir anda sıfırlanırdı —
+   * misafirin ömürlük hakkı düşünülünce sessiz ve geri alınamaz bir hata.
+   */
+  scope?: "search" | "about";
 }): string {
   const scoped = input.userId ? `user:${input.userId}` : `ip:${input.clientKey}`;
-  return createHash("sha256").update(`${salt()}:${scoped}`).digest("hex");
+  const namespaced =
+    input.scope && input.scope !== "search" ? `${input.scope}:${scoped}` : scoped;
+
+  return createHash("sha256").update(`${salt()}:${namespaced}`).digest("hex");
 }
 
 /** Bugünün tarihi (UTC), saat bileşeni sıfırlanmış. */

@@ -5,6 +5,7 @@ import { useState } from "react";
 import Image from "next/image";
 import { ExternalLink, ImageOff, Star, Store } from "lucide-react";
 
+import { InteractiveHoverButton } from "@/components/ui/interactive-hover-button";
 import { MARKETPLACE_META, marketplaceLabel } from "@/lib/marketplaces";
 import { cn, formatCompactNumber, formatPrice } from "@/lib/utils";
 import type { RecommendedProduct } from "@/types/chat";
@@ -40,7 +41,7 @@ export function ProductCard({ product, className }: ProductCardProps) {
   return (
     <article
       className={cn(
-        "group flex flex-col overflow-hidden rounded-2xl border border-border bg-surface",
+        "group flex h-full flex-col overflow-hidden rounded-2xl border border-border bg-surface",
         "shadow-sm transition-shadow hover:shadow-md",
         className,
       )}
@@ -83,24 +84,50 @@ export function ProductCard({ product, className }: ProductCardProps) {
           {product.rank}
         </span>
 
-        <span
-          className={cn(
-            "absolute right-3 top-3 rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset backdrop-blur-sm",
-            marketplace.badgeClassName,
-          )}
-        >
-          {marketplace.label}
-        </span>
       </div>
 
       {/* --- Metin içeriği --- */}
       <div className="flex flex-1 flex-col gap-3 p-4">
         <div className="flex flex-col gap-1">
-          {product.brand ? (
-            <span className="text-[11px] font-medium uppercase tracking-wide text-muted">
-              {product.brand}
+          {/*
+            MARKA + PAZARYERİ aynı satırda; rozet sağa yaslı.
+
+            Rozet eskiden görselin sağ üst köşesinde duruyordu ve orada
+            OKUNMUYORDU: ürün fotoğrafları kendi beyaz kenarlarıyla geliyor
+            (bkz. yukarıdaki `object-contain` notu), rozetin zemini ise saydam
+            — beyazın üstünde açık mor bir yazı kalıyordu. `backdrop-blur`
+            bulanıklaştıracak bir şey bulamadığı için çare olmuyordu.
+
+            Kart yüzeyinde böyle bir belirsizlik yok: zemin `--surface` ve iki
+            temada da biliniyor, dolayısıyla kontrast garanti. Ayrıca bilgi
+            doğru komşusuna kavuştu — marka ve satıldığı yer aynı cümlenin
+            parçası.
+          */}
+          <div className="flex items-center gap-2">
+            {/*
+              `min-w-0` + `truncate`: uzun marka adı rozeti kartın dışına
+              itmesin, kendisi kısalsın.
+            */}
+            {product.brand ? (
+              <span className="min-w-0 truncate text-[11px] font-medium uppercase tracking-wide text-muted">
+                {product.brand}
+              </span>
+            ) : null}
+
+            {/*
+              `ml-auto` — `justify-between` DEĞİL: markası olmayan üründe
+              (`brand: null`) satırda tek eleman kalıyor ve `justify-between`
+              onu sola yaslardı. `ml-auto` her iki durumda da sağa yaslıyor.
+            */}
+            <span
+              className={cn(
+                "ml-auto shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset",
+                marketplace.badgeClassName,
+              )}
+            >
+              {marketplace.label}
             </span>
-          ) : null}
+          </div>
 
           <h3 className="line-clamp-2 text-sm font-semibold leading-snug">
             {product.name}
@@ -208,7 +235,9 @@ export function ProductCard({ product, className }: ProductCardProps) {
               >
                 <span>{marketplaceLabel(offer.marketplace)}</span>
                 <span className="tabular-nums">
-                  <span className="line-through">{formatPrice(offer.price)}</span>
+                  <span className="line-through">
+                    {formatPrice(offer.price)}
+                  </span>
                   <span className="ml-1.5 font-medium text-emerald-600 dark:text-emerald-400">
                     +{formatPrice(offer.price - product.price)}
                   </span>
@@ -224,24 +253,27 @@ export function ProductCard({ product, className }: ProductCardProps) {
             {formatPrice(product.price)}
           </span>
 
-          <a
+          {/*
+            İkon `ArrowRight` DEĞİL: bu bağlantı yeni sekmede başka bir siteye
+            gidiyor ve `ExternalLink` bunu söylüyor. Sağ ok "ilerle" demek
+            olurdu — kullanıcı sekme değiştiğinde şaşırırdı.
+
+            `w-28` sabit: fiyatla aynı satırda duruyor ve genişliği metne
+            bırakmak, kartlar arasında farklı genişlikte düğmeler demek olurdu
+            (ürün adı ve fiyat uzunluğu her kartta değişiyor). `shrink-0` da
+            aynı sebeple — uzun fiyat düğmeyi ezmesin.
+          */}
+          <InteractiveHoverButton
             href={product.productUrl}
             target="_blank"
             // noopener: açılan sekmenin window.opener üzerinden bu sayfayı
             // yönlendirmesini engeller (tabnabbing).
             rel="noopener noreferrer"
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-1.5",
-              "text-xs font-medium text-brand-foreground transition-colors hover:bg-brand-hover",
-              "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand",
-            )}
-          >
-            İncele
-            <ExternalLink className="size-3.5" aria-hidden />
-            <span className="sr-only">
-              — {product.name}, {marketplace.label} (yeni sekmede açılır)
-            </span>
-          </a>
+            text="İncele"
+            icon={ExternalLink}
+            srLabel={`— ${product.name}, ${marketplace.label} (yeni sekmede açılır)`}
+            className="w-28 shrink-0 px-3 py-1.5 text-xs"
+          />
         </div>
       </div>
     </article>
