@@ -1,8 +1,8 @@
-import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 
 import { cachedSystem, describeApiError } from "./llm-error";
+import { CHAT_MODEL, SELECT_TIMEOUT_MS, anthropicClient } from "./models";
 import { hasForeignLetters, sanitizeModelText } from "./safety";
 
 /**
@@ -38,7 +38,7 @@ import { hasForeignLetters, sanitizeModelText } from "./safety";
  * ---------------------------------------------------------------------------
  */
 
-const MODEL = "claude-haiku-4-5";
+const MODEL = CHAT_MODEL;
 
 /**
  * Modele gönderilen en fazla aday sayısı.
@@ -284,7 +284,12 @@ export async function selectProducts(
       : "- (belirtilmedi)";
 
   try {
-    const client = new Anthropic();
+    /**
+     * Süre sınırı DAR ve tekrar denemesi YOK: aşıldığında skor sırasına
+     * düşülüyor. Kullanıcı için "biraz daha az isabetli sıralama" ile
+     * "hiç yanıt gelmedi" arasındaki fark bu satır.
+     */
+    const client = anthropicClient(SELECT_TIMEOUT_MS);
 
     const response = await client.messages.parse({
       model: MODEL,

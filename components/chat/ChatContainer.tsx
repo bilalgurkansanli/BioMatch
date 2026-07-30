@@ -24,13 +24,14 @@ import { WelcomeGate } from "./WelcomeGate";
 
 import { CinematicThemeSwitcher } from "@/components/ui/cinematic-theme-switcher";
 import { SIGNED_OUT_PARAM } from "@/lib/auth/signed-out";
+import { readChatStream } from "@/lib/chat/stream";
 import { TIER_LIMITS, type UserTier } from "@/lib/chat/tier";
 import { WELCOME_BODY, greetingName } from "@/lib/chat/welcome";
 import { cn } from "@/lib/utils";
 import type {
   ChatMessage,
+  ChatProgressPhase,
   ChatRequestBody,
-  ChatResponseBody,
   ConversationStage,
 } from "@/types/chat";
 
@@ -72,17 +73,6 @@ interface ChatContainerProps {
    */
   showGate?: boolean;
   className?: string;
-}
-
-/**
- * Kategori etiketinin ilk harfini büyütür.
- *
- * Etiket sunucudan küçük harfle geliyor ("oyuncu mouse") çünkü asıl işi arama
- * terimi üretmek. `toLocaleUpperCase("tr-TR")` ŞART: varsayılan yerelde "i"
- * harfi "I"ya dönüşür ve "iphone kılıfı" başlıkta "Iphone kılıfı" olur.
- */
-function capitalizeTr(label: string): string {
-  return label.charAt(0).toLocaleUpperCase("tr-TR") + label.slice(1);
 }
 
 /** Optimistik kullanıcı mesajları için yerel kimlik. Sunucu kimliğiyle karışmaz. */
@@ -132,17 +122,15 @@ export function ChatContainer({
   const [error, setError] = useState<string | null>(null);
 
   /**
-   * Sohbetin başlığı — konuşulan ürün kategorisi. Başlıkta ortada durur.
+   * Bekleyen turun sunucudan bildirilen aşaması.
    *
-   * SUNUCUDAN gelir (bkz. types/chat.ts, `title`); burada ilk mesajdan
-   * tahmin edilmez. Kategoriyi çıkaran taraf zaten asistan ve o çıkarım
-   * planda saklanıyor — arayüzün ikinci bir tahmin yürütmesi, iki yerde iki
-   * farklı ürün adı görünmesi demek olurdu.
-   *
-   * `null` kalabilir ve bu NORMAL bir durum: kullanıcı ürünle ilgisiz bir şey
-   * yazdıysa kategori yoktur, başlık da çizilmez.
+   * Başlangıç değeri sunucunun ilk olayıyla AYNI (`thinking`) ve bu bir yedek:
+   * olay gelene kadar geçen birkaç yüz milisaniyede gösterge boş kalmasın.
+   * Sunucu sessiz kalırsa aşama hiç değişmez — bu bilinçli. Eski gösterge
+   * aşamaları kendi zamanlayıcısıyla ilerletiyordu, yani hiçbir şey olmasa da
+   * ekranda bir şeyler oluyormuş gibi görünüyordu.
    */
-  const [title, setTitle] = useState<string | null>(null);
+  const [phase, setPhase] = useState<ChatProgressPhase>("thinking");
 
   /**
    * Hak doldu; yazma alanı kapalı. Sunucu her yanıtta bildiriyor
@@ -283,6 +271,8 @@ export function ChatContainer({
     async (text: string) => {
       setError(null);
       setIsPending(true);
+      // Her tur baştan başlar; önceki turun son aşaması görünür kalmasın.
+      setPhase("thinking");
 
       const controller = new AbortController();
       abortRef.current = controller;
@@ -305,6 +295,10 @@ export function ChatContainer({
 
         if (!response.ok) {
           /**
+           * HIZLI RETLER DÜZ JSON. Akış yalnızca 200 yanıtlarda var; hız sınırı
+           * ve doğrulama hataları gövdeye tek bir nesne yazıyor (bkz.
+           * app/api/chat/route.ts).
+           *
            * Sunucunun kendi açıklaması varsa O gösterilir. "HTTP 400" demek,
            * mesajı çok uzun olduğu için reddedilen kullanıcıya neyi
            * düzelteceğini söylemiyor.
@@ -319,7 +313,15 @@ export function ChatContainer({
           );
         }
 
-        const data = (await response.json()) as ChatResponseBody;
+        /**
+         * Yanıt AKIŞ hâlinde geliyor: aşama bildirimleri ekrana anında
+         * düşüyor, gövde son olayla birlikte geliyor (bkz. lib/chat/stream.ts).
+         *
+         * Aşağıdaki her şey aynen eskisi gibi çalışıyor — `data` de eskisiyle
+         * aynı nesne. Değişen tek şey onu beklerken kullanıcının boş bir
+         * göstergeye bakmıyor olması.
+         */
+        const data = await readChatStream(response, setPhase);
 
         setSessionId(data.sessionId);
         /**
@@ -330,13 +332,6 @@ export function ChatContainer({
          */
         syncUrl(data.sessionId, "replace");
         setStage(data.stage);
-        /**
-         * Doğrudan atanıyor, "yalnızca doluysa yaz" DEĞİL: kullanıcı sohbetin
-         * ortasında başka bir ürüne geçebiliyor ve o an sunucu yeni etiketi
-         * gönderiyor. Eski değeri korumak, mouse konuşurken başlıkta kulaklık
-         * yazması demek olurdu.
-         */
-        setTitle(data.title ?? null);
         setMessages((previous) => [...previous, data.message]);
         /**
          * Kilit yalnızca AÇILIR, kapanmaz. Sunucu kilidi bir kez bildirdiyse
@@ -425,12 +420,10 @@ export function ChatContainer({
         const data = (await response.json()) as {
           stage: ConversationStage;
           messages: ChatMessage[];
-          title?: string;
         };
 
         setSessionId(id);
         setStage(data.stage);
-        setTitle(data.title ?? null);
         /**
          * Karşılama mesajı YALNIZCA döküm boşsa gösterilir. Eski bir sohbetin
          * başına "Merhaba! Ben BioMatch..." koymak, kullanıcıyı sohbetin
@@ -502,7 +495,6 @@ export function ChatContainer({
     setSessionId(null);
     syncUrl(null, "push");
     setStage("GREETING");
-    setTitle(null);
     setMessages(initialMessages);
     setError(null);
     setSidebarOpen(false);
@@ -778,7 +770,7 @@ export function ChatContainer({
         `h-14` kenar çubuğunun başlık yüksekliğiyle AYNI — ikisi farklı olsaydı
         logo ile sohbet başlığı aynı hizada durmaz, arayüz eğri görünürdü.
       */}
-      <header className="relative flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface/80 px-3 backdrop-blur-sm sm:px-4">
+      <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface/80 px-3 backdrop-blur-sm sm:px-4">
         <div className="flex min-w-0 items-center gap-2">
           {/* Yalnızca mobilde: çekmeceyi açar. */}
           <button
@@ -821,41 +813,6 @@ export function ChatContainer({
           `md:` değil `lg:`: 768'de kenar çubuğu (288px) düşüldükten sonra
           başlığa 480 piksel kalıyor ve o genişlikte bu boşluklar sığmıyor.
         */}
-        {/*
-          SOHBET BAŞLIĞI — başlığın tam ortasında.
-
-          MUTLAK KONUMLU, akışın parçası değil: iki yandaki gruplar farklı
-          genişlikte (solda aşama göstergesi, sağda üç kontrol). Akışa
-          konsaydı "orta" o iki grubun arasında kalan boşluğun ortası olurdu,
-          şeridin ortası değil — istenen tam olarak şeridin ortası.
-
-          `xl:` ALTINDA GİZLİ ve bu bir tercih değil zorunluluk: 1280'in
-          altında ortadaki 200 piksel, solda aşama göstergesinin sağda da
-          "Geçici sohbet"in üstüne biniyor (ölçüldü). Dar ekranda başlığı
-          göstermemek, iki metnin üst üste binmesinden iyi.
-
-          `pointer-events-none`: metin dekoratif, altındaki hiçbir şeyi
-          tıklanamaz hâle getirmemeli.
-        */}
-        {title ? (
-          <span
-            title={capitalizeTr(title)}
-            className={cn(
-              /**
-               * Azami genişlik ekranla birlikte açılıyor. 1280'de 200 piksel
-               * denendi: uzun bir etiket "Geçici sohbet"e 7 piksel kalana
-               * kadar yaklaşıyordu (ölçüldü). 180 o payı rahatlatıyor;
-               * 1536'dan sonra yer bollaştığı için sınır gevşiyor ve uzun
-               * kategori adları kırpılmadan sığıyor.
-               */
-              "pointer-events-none absolute left-1/2 hidden max-w-[180px]",
-              "-translate-x-1/2 truncate text-sm font-medium xl:block 2xl:max-w-xs",
-            )}
-          >
-            {capitalizeTr(title)}
-          </span>
-        ) : null}
-
         <div className="flex shrink-0 items-center gap-1 lg:mr-20">
           {/*
             GEÇİCİ SOHBET.
@@ -1078,10 +1035,10 @@ export function ChatContainer({
           data-clarity-mask="true"
         >
           {messages.map((message) => (
-            <MessageBubble key={message.id} message={message} />
+            <MessageBubble key={message.id} message={message} user={user} />
           ))}
 
-          {isPending ? <TypingIndicator /> : null}
+          {isPending ? <TypingIndicator phase={phase} /> : null}
 
           {quickReplies.length > 0 ? (
             <QuickReplies

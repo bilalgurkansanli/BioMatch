@@ -717,6 +717,12 @@ export function toRecommendations(
       imageUrl: product.imageUrl,
       productUrl: product.productUrl,
       price: product.price,
+      /**
+       * Fiyatın okunduğu an arayüze KADAR taşınıyor: kart bunu "Fiyat 2 saat
+       * önce alındı" olarak gösteriyor. Tekilleştirmeden sonra kalan ürünün
+       * kendi damgası kullanılıyor — gösterilen fiyat onun fiyatı.
+       */
+      fetchedAt: product.fetchedAt,
       rating: product.rating,
       reviewCount: product.reviewCount,
       sellerCount: product.sellerCount,

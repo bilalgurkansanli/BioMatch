@@ -23,6 +23,7 @@ import {
   type Refinement,
 } from "@/lib/chat/conversation";
 import { answerProductQuestion } from "@/lib/chat/answer";
+import { HISTORY_TURNS } from "@/lib/chat/history";
 import { buildCategoryPlan, type CategoryPlan } from "@/lib/chat/plan";
 import {
   inferAnswers,
@@ -38,6 +39,7 @@ import {
 } from "@/lib/chat/quota";
 import { selectProducts } from "@/lib/chat/select";
 import { getChatStore } from "@/lib/chat/session-store";
+import { streamChatTurn } from "@/lib/chat/stream";
 import { ABOUT_GRANT, limitsFor } from "@/lib/chat/tier";
 import { getCurrentUser, tierForUser } from "@/lib/supabase/server";
 import {
@@ -81,6 +83,23 @@ import type { ChatMessage, ChatResponseBody } from "@/types/chat";
  *
  * İş mantığının tamamı lib/ altındaki saf fonksiyonlarda; bu dosya onları
  * sıraya dizer ve HTTP ile konuşur.
+ *
+ * ---------------------------------------------------------------------------
+ * YANIT İKİ BİÇİMDE DÖNER
+ * ---------------------------------------------------------------------------
+ * 1. HIZLI RETLER düz JSON ve GERÇEK durum koduyla: hız sınırı (429), bozuk
+ *    gövde ve uzun mesaj (400). Bunlar turun 0. ve 1. adımında, milisaniyeler
+ *    içinde karara bağlanıyor; akış açmanın kazandıracağı bir şey yok. Üstelik
+ *    akış açıldığı anda durum kodu 200'e çakılıyor (durum satırı ilk baytla
+ *    birlikte gidiyor), yani bu retler doğru kodlarını kaybederdi.
+ *
+ * 2. GERİ KALAN HER ŞEY akış olarak (NDJSON, bkz. lib/chat/stream.ts). Kota
+ *    kapısının ürettiği yanıtlar da buradan geçiyor; onlar da 200 döndüğü için
+ *    kaybedilen bir durum kodu yok ve istemcide tek bir okuma yolu kalıyor.
+ *
+ * Aşama bildirimi (`emit`) SADECE gerçekten uzun süren işlerin önünde
+ * çağrılıyor. Her satır arasına bir bildirim koymak, kullanıcıya ilerleme
+ * değil gürültü göstermek olurdu.
  * ---------------------------------------------------------------------------
  */
 
@@ -96,12 +115,27 @@ export const runtime = "nodejs";
  * bizim kendi bütçemiz dolmadan fonksiyon kesilir — kullanıcı yanıt yerine 504
  * görür.
  *
- * PAY DAR: 20 sn scraping + ~3 üç LLM turu, en kötü durumda 30 sn'ye yaklaşıyor.
+ * PAY DAR: 20 sn scraping + ~3 üç LLM turu, en kötü durumda sınıra yaklaşıyor.
  * `SCRAPE_BUDGET_MS` yükseltilecekse bu sabit de birlikte yükseltilmeli;
  * ikisinin ayrışması, yalnızca yavaş isteklerde ortaya çıkan ve yerelde hiç
  * görünmeyen bir 504 kaynağı olur.
+ *
+ * 30'dan 45'e ÇIKARILDI ve sebebi artık ÖLÇÜLEBİLİR: her LLM çağrısının kendi
+ * süre sınırı var (bkz. lib/chat/models.ts). En kötü tur bunların toplamı:
+ *
+ *   anlama 10 sn + scraping 20 sn + seçim 8 sn + veritabanı ≈ 38 sn
+ *
+ * Tipik tur bunun çok altında (Haiku çağrıları 1-3 sn). Ama 30 sn'de kalsaydık
+ * o en kötü durum kullanıcıya yanıt yerine 504 gösterirdi — üstelik her katman
+ * kendi yedeğine düşüp aslında gösterilecek bir cevap üretmişken.
+ *
+ * İki savunma farklı işler yapıyor: tekil sınır TAKILAN bir çağrıyı yedek yola
+ * çevirir, buradaki sınır ise turun tamamının üst çerçevesidir.
+ *
+ * 45 seçildi çünkü Vercel'in ücretsiz katmanında üst sınır 60 sn; oraya kadar
+ * dayanmak, bir arıza durumunda kullanıcıyı 60 sn boyunca bekletmek olurdu.
  */
-export const maxDuration = 30;
+export const maxDuration = 45;
 
 /**
  * Şema KATMANA göre kuruluyor, sabit değil.
@@ -383,7 +417,18 @@ export async function POST(request: Request): Promise<Response> {
   const { sessionId, message, temporary } = parsed.data;
   const store = getChatStore();
 
-  try {
+  return streamChatTurn(async (emit) => {
+    /**
+     * İLK OLAY HEMEN GİDİYOR.
+     *
+     * İki iş yapıyor: göstergenin başlangıç aşamasını sunucudan söylüyor ve
+     * başlıkları erken boşaltıyor. İkincisi teşhisi zor bir sorunu kapatıyor —
+     * bazı vekiller ilk baytı görene kadar yanıtı tamponluyor ve akış, ilk
+     * gerçek bildirim gelene kadar (birkaç saniye) hiç başlamıyormuş gibi
+     * görünüyor.
+     */
+    emit("thinking");
+
     // --- 2. Oturumu yükle veya oluştur -------------------------------------
     // Bilinmeyen bir sessionId geldiğinde hata vermek yerine yeni oturum
     // açıyoruz: sohbetin kopması, kimliğin kaybolmasından kötü bir deneyim.
@@ -392,9 +437,9 @@ export async function POST(request: Request): Promise<Response> {
      * sonradan geçiciye çevirmek, kullanıcının geçmişinde gördüğü bir satırı
      * sessizce kaybettirmek olurdu.
      */
+    const loaded = sessionId ? await store.load(sessionId) : null;
     let state: ConversationState =
-      (sessionId ? await store.load(sessionId) : null) ??
-      (await store.create(temporary === true));
+      loaded ?? (await store.create(temporary === true));
 
     const wasReset = isResetRequest(message);
     let reply: ChatMessage | null = null;
@@ -491,7 +536,7 @@ export async function POST(request: Request): Promise<Response> {
         if (grant.allowed) {
           const { content, quickReplies } = aboutMessage(tier);
 
-          return NextResponse.json({
+          return {
             sessionId: state.id,
             stage: stageFor(state),
             message: assistantMessage(content, { quickReplies }),
@@ -502,8 +547,7 @@ export async function POST(request: Request): Promise<Response> {
              * yazabildiği hâlde her mesajda duvara toslardı.
              */
             locked: true,
-            ...(state.plan ? { title: state.plan.label } : {}),
-          } satisfies ChatResponseBody);
+          } satisfies ChatResponseBody;
         }
       }
 
@@ -512,14 +556,13 @@ export async function POST(request: Request): Promise<Response> {
         quotaNow.limit,
       );
 
-      return NextResponse.json({
+      return {
         sessionId: state.id,
         stage: stageFor(state),
         message: assistantMessage(content, { quickReplies }),
         quotaExhausted: true,
         locked: true,
-        ...(state.plan ? { title: state.plan.label } : {}),
-      } satisfies ChatResponseBody);
+      } satisfies ChatResponseBody;
     }
 
     if (wasReset) {
@@ -527,7 +570,29 @@ export async function POST(request: Request): Promise<Response> {
     } else {
       // --- 3-4. Anla ------------------------------------------------------
       const asked = pendingQuestion(state);
-      const understanding = await understand(message, asked, hadRecommendation);
+
+      /**
+       * Son birkaç tur anlama katmanına BAĞLAM olarak gider.
+       *
+       * Durum nesnesi (kategori, bütçe, cevaplar) sohbetin SONUCUNU taşıyor
+       * ama SÖZLERİNİ taşımıyor. "Peki bunun daha ucuzu var mı", "onu değil
+       * diğerini", "hayır öyle demedim" gibi cümleler tam olarak o sözlere
+       * atıf yapıyor ve durumdan çözülemiyor (bkz. lib/chat/history.ts).
+       *
+       * Yalnızca VAR OLAN bir oturumda okunuyor: yeni açılan oturumun geçmişi
+       * zaten boş, sorgu boşuna gider.
+       *
+       * Kota kapısının ARDINDA: hakkı bitmiş kullanıcı için sorgu hiç
+       * çalışmıyor.
+       */
+      const history = loaded ? await store.recent(state.id, HISTORY_TURNS) : [];
+
+      const understanding = await understand(
+        message,
+        asked,
+        hadRecommendation,
+        history,
+      );
 
       // --- 5. Alışveriş dışı niyetler --------------------------------------
       // Durum DEĞİŞTİRİLMEZ: konu dışı bir mesaj sohbetin ilerleyişini bozmamalı.
@@ -547,6 +612,14 @@ export async function POST(request: Request): Promise<Response> {
       } else {
         // --- 6. Yeni ürün adı geldiyse plan üret ---------------------------
         let newPlan: CategoryPlan | null = null;
+        /**
+         * Plan, kullanıcının itirazı üzerine YENİDEN kuruldu mu?
+         *
+         * Kategori anahtarı değişmediği için `applyUnderstanding` bunu kendi
+         * başına anlayamıyor; oysa yeni sorularla birlikte eski cevaplar
+         * geçersiz ve sayaç sıfırlanmalı.
+         */
+        let planCorrected = false;
 
         /**
          * Kullanıcı bekleyen bir soruya GEÇERLİ cevap verdiyse kategori
@@ -576,8 +649,44 @@ export async function POST(request: Request): Promise<Response> {
         ) {
           const incomingKey = toCategoryKey(understanding.categoryLabel);
 
+          /**
+           * DÜZELTME: kategori aynı ama kullanıcı soruları reddediyor.
+           *
+           * Kullanıcı bekleyen soruya cevap vermek yerine ürününü YENİDEN
+           * TARİF ediyorsa, söylemek istediği şey "bu sorular ürünüme uymuyor"
+           * olur. Eskiden bu durumda hiçbir şey yapılmıyordu — kategori
+           * anahtarı aynı çıktığı için plan yenilenmiyor ve aynı soru
+           * tekrarlanıyordu (gözlemlendi 2026-07-30, "yatay bisiklet").
+           *
+           * Kota HARCANMAZ: aynı aramanın devamı ve hata bizim. Planı yanlış
+           * kurduğumuz için kullanıcıdan hak kesmek olurdu.
+           */
+          const planRejected =
+            asked !== null &&
+            understanding.answer === null &&
+            incomingKey === state.productCategory &&
+            state.plan !== null;
+
+          if (planRejected) {
+            const result = await buildCategoryPlan(understanding.categoryLabel, {
+              context: message,
+              /**
+               * Önbellek ATLANIYOR ve üzerine yazılıyor. Atlanmasaydı düzeltme
+               * hiçbir işe yaramazdı: önbellek LLM'den önce okunuyor, yani
+               * kötü plan geri gelirdi. Üzerine yazılması ayrıca aynı hatayı
+               * yaşayacak DİĞER kullanıcıları da kurtarıyor.
+               */
+              ignoreCache: true,
+            });
+
+            if (result.plan) {
+              newPlan = result.plan;
+              planCorrected = true;
+            }
+          }
+
           // Aynı kategoriyse planı yeniden üretmeye gerek yok.
-          if (incomingKey && incomingKey !== state.productCategory) {
+          if (!planRejected && incomingKey && incomingKey !== state.productCategory) {
             /**
              * GEÇ KAPI: mevcut aramasına devam eden kullanıcı erken kapıdan
              * geçmişti; burada YENİ bir arama başlatmak istiyor. Hakkı yoksa
@@ -612,7 +721,13 @@ export async function POST(request: Request): Promise<Response> {
 
         if (!reply) {
           // --- 7. Duruma uygula ------------------------------------------
-          state = applyUnderstanding(state, understanding, asked, newPlan);
+          state = applyUnderstanding(
+            state,
+            understanding,
+            asked,
+            newPlan,
+            planCorrected,
+          );
 
           /**
            * Kullanıcı cevapları zaten söylediyse o soruları sorma.
@@ -673,6 +788,12 @@ export async function POST(request: Request): Promise<Response> {
                */
               state.lastRecommendations ?? [],
               state.preferences.priority ?? null,
+              /**
+               * Soru cümleleri en çok atıf taşıyan cümleler: "peki bu neden
+               * pahalı", "onun farkı ne". Geçmiş olmadan bunlara verilecek
+               * cevap yoktu.
+               */
+              history,
             );
 
             const { content, quickReplies } = answeredQuestionMessage(
@@ -783,6 +904,17 @@ export async function POST(request: Request): Promise<Response> {
 
         let searchDepth = state.searchDepth;
 
+        /**
+         * TURUN EN UZUN BEKLEMESİ BURADA BAŞLIYOR.
+         *
+         * Havuz derinleştirme (aşağıda) ikinci bir bildirim ALMIYOR: yaptığı
+         * şey aynı işin devamı, yani ekrandaki aşama zaten doğru. "Aramayı
+         * genişletiyorum" gibi bir satır kullanıcıya bir karar vermesi için
+         * gereken hiçbir şeyi söylemez, yalnızca beklemenin uzadığını
+         * hatırlatır.
+         */
+        emit("searching");
+
         const startedAt = Date.now();
         let list = await buildList(searchDepth, SCRAPE_BUDGET_MS);
 
@@ -819,6 +951,8 @@ export async function POST(request: Request): Promise<Response> {
          * artık eleme yapmıyor. "Çocuk için" cevabı buraya kadar taşınıyor ve
          * eleme burada oluyor. Başarısız olursa skor sırası aynen kullanılır.
          */
+        emit("comparing");
+
         const selection = await selectProducts({
           categoryLabel: plan.label,
           preferences: preferenceLines(plan, state.preferences),
@@ -961,20 +1095,17 @@ export async function POST(request: Request): Promise<Response> {
       // Yalnızca sorun varsa alan doldurulur; arayüz buna göre uyarı gösterir.
       ...(quotaExhausted ? { quotaExhausted: true } : {}),
       ...(locked ? { locked: true } : {}),
-      /**
-       * Başlık YALNIZCA kategori belirlendiyse gider (bkz. types/chat.ts).
-       * Plan yokken alan hiç gönderilmiyor; arayüz de başlığı çizmiyor.
-       */
-      ...(state.plan ? { title: state.plan.label } : {}),
     };
 
-    return NextResponse.json(body);
-  } catch (cause) {
-    console.error("[api/chat] Beklenmeyen hata.", cause);
-
-    return NextResponse.json(
-      { error: "Asistan şu an yanıt veremiyor. Lütfen tekrar deneyin." },
-      { status: 500 },
-    );
-  }
+    /**
+     * Gövde akışın SON olayı olarak gidiyor.
+     *
+     * Kalıcılaştırmadan (8. adım) sonra: sıra bilerek korundu. Kaydı yanıttan
+     * sonraya almak turu birkaç yüz milisaniye kısaltırdı ama kullanıcı
+     * listeyi gördüğü hâlde sohbetin geçmişte olmadığı bir aralık açardı —
+     * "az önceki sohbetim nerede" sorusunun kaynağı tam olarak böyle bir
+     * aralık olur.
+     */
+    return body;
+  });
 }

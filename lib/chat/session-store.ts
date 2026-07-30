@@ -6,6 +6,7 @@ import type {
 } from "@/types/chat";
 
 import type { ConversationState, ShownProduct } from "./conversation";
+import type { ChatTurn } from "./history";
 import type { CategoryPlan } from "./plan";
 
 /**
@@ -56,15 +57,6 @@ export interface SessionSummary {
 export interface SessionTranscript {
   stage: ConversationStage;
   messages: ChatMessage[];
-  /**
-   * Sohbetin başlığı — kategori planının okunur adı.
-   *
-   * `SessionSummary.title` ile AYNI ŞEY DEĞİL: orası kenar çubuğu için
-   * kullanıcının ilk mesajından kırpılıyor (bkz. `deriveTitle`), burası ise
-   * asistanın o mesajdan çıkardığı ürün kategorisi. Kategori belirlenmemişse
-   * yok.
-   */
-  title?: string;
 }
 
 export interface ChatStore {
@@ -87,6 +79,22 @@ export interface ChatStore {
   summaries(ids: string[]): Promise<SessionSummary[]>;
   /** Oturumun mesaj dökümü; bulunamazsa null. */
   transcript(sessionId: string): Promise<SessionTranscript | null>;
+  /**
+   * SON `limit` konuşma turu, eskiden yeniye.
+   *
+   * `transcript` ile aynı işi yapmıyor: orası arayüz için TÜM mesajları,
+   * ürün listeleri ve hızlı yanıtlarla birlikte döndürüyor. Burası anlama
+   * katmanına gidecek DAR bir dilim — yalnızca rol ve metin, yalnızca son
+   * birkaç tur (bkz. lib/chat/history.ts).
+   *
+   * Ayrı bir yöntem olmasının sebebi maliyet: her mesajda bütün sohbeti
+   * veritabanından çekip bellekte kırpmak, uzun sohbetlerde her turda
+   * büyüyen bir sorgu demek.
+   *
+   * YETKİLENDİRME ARAMAZ. Çağıran taraf oturumu zaten `load` ile açmış
+   * durumda; bu yöntem yalnızca o oturumun metnini geri okuyor.
+   */
+  recent(sessionId: string, limit: number): Promise<ChatTurn[]>;
 
   /**
    * Başlığı elle değiştirir.
@@ -388,6 +396,20 @@ function visibleMessages<T extends { role: ChatMessage["role"] }>(rows: T[]): T[
 }
 
 /**
+ * Mesaj satırlarını anlama katmanının beklediği dar tura çevirir.
+ *
+ * `SYSTEM` burada da düşüyor: kullanıcıya gösterilmeyen metin, kullanıcının
+ * ne demek istediğini çözmeye de yaramaz.
+ */
+function toTurns(
+  rows: { role: ChatMessage["role"]; content: string }[],
+): ChatTurn[] {
+  return rows.flatMap((row) =>
+    row.role === "SYSTEM" ? [] : [{ role: row.role, content: row.content }],
+  );
+}
+
+/**
  * Bellek modunda mesaj dökümü. Geçmiş kenar çubuğunun veritabanısız
  * geliştirmede de çalışması için tutulur; süreç kapanınca kaybolur.
  */
@@ -555,18 +577,15 @@ const memoryStore: ChatStore = {
     const entry = memoryTranscripts.get(sessionId);
     if (!entry) return null;
 
-    /**
-     * Başlık döküme değil DURUMA bakıyor: plan orada yaşıyor. Döküme ayrıca
-     * kopyalansaydı kategori sonradan değiştiğinde (kullanıcı başka bir ürüne
-     * geçtiğinde) eski etiket donup kalırdı.
-     */
-    const label = memorySessions.get(sessionId)?.plan?.label;
+    return { stage: entry.stage, messages: entry.messages };
+  },
 
-    return {
-      stage: entry.stage,
-      messages: entry.messages,
-      ...(label ? { title: label } : {}),
-    };
+  async recent(sessionId, limit) {
+    const entry = memoryTranscripts.get(sessionId);
+    if (!entry) return [];
+
+    // Bellek deposunda mesajlar zaten kronolojik; son `limit` tanesi yeter.
+    return toTurns(entry.messages.slice(-limit));
   },
 };
 
@@ -952,13 +971,6 @@ const prismaStore: ChatStore = {
       select: {
         userId: true,
         stage: true,
-        /**
-         * Başlık için gerekli: kategori planı bu JSONB alanda yaşıyor
-         * (bkz. `StoredPreferences`). `productCategory` kolonu da var ama o
-         * normalize ANAHTAR ("gaming-mouse"); kullanıcıya gösterilecek ad
-         * planın içindeki `label`.
-         */
-        preferences: true,
         messages: {
           orderBy: { createdAt: "asc" },
           select: {
@@ -1006,21 +1018,32 @@ const prismaStore: ChatStore = {
       last.quickReplies = lastMetadata.quickReplies;
     }
 
-    /**
-     * `preferences` şemasız JSONB — okurken tipine GÜVENİLMEZ. Eski satırlarda
-     * plan hiç olmayabilir (kategori belirlenmeden bırakılmış sohbet) ya da
-     * şema değişmişken yazılmış olabilir. Erişim bu yüzden adım adım
-     * daraltılıyor; bir başlık uğruna geçmişi açılamaz hâle getirmek olmaz.
-     */
-    const stored = session.preferences as Partial<StoredPreferences> | null;
-    const label =
-      typeof stored?.plan?.label === "string" ? stored.plan.label : undefined;
+    return { stage: session.stage, messages };
+  },
 
-    return {
-      stage: session.stage,
-      messages,
-      ...(label ? { title: label } : {}),
-    };
+  async recent(sessionId, limit) {
+    const { prisma } = await import("@/lib/prisma");
+
+    /**
+     * Sıralama İKİ ANAHTARLI ve bu şart: `createdAt` varsayılanı `now()`,
+     * PostgreSQL'de ise `now()` İŞLEMİN BAŞLADIĞI andır. Kullanıcı ve asistan
+     * mesajları tek bir `$transaction` içinde yazıldığı için ikisinin damgası
+     * BİREBİR AYNI oluyor ve tek anahtarla sıralandığında turun hangisiyle
+     * başladığı belirsiz kalıyor. Sohbeti ters sırada okumak, atıfları
+     * çözmeye çalışan modeli düpedüz yanıltır.
+     *
+     * `id` bu belirsizliği kaldırıyor: UUIDv7 zaman damgası taşır ve aynı
+     * milisaniyede bile artan sırada üretilir.
+     */
+    const rows = await prisma.message.findMany({
+      where: { sessionId, role: { not: "SYSTEM" } },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: limit,
+      select: { role: true, content: true },
+    });
+
+    // Sorgu en yeniden geriye gidiyor; model sohbeti kronolojik okumalı.
+    return toTurns(rows.reverse());
   },
 };
 

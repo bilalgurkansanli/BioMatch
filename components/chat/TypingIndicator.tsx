@@ -1,50 +1,53 @@
-"use client";
-
-import { useEffect, useState } from "react";
-
 import { Logo } from "@/components/brand/Logo";
+import type { ChatProgressPhase } from "@/types/chat";
 
 /**
  * ---------------------------------------------------------------------------
  * "Yazıyor" göstergesi
  * ---------------------------------------------------------------------------
- * Yalnızca üç zıplayan nokta vardı. Sorun şu: bir tavsiye turu 15-20 saniye
- * sürebiliyor (kategori sayfası çekimi + Claude çağrıları) ve o süre boyunca
- * hareketsiz üç nokta, kullanıcıya "takıldı mı?" dedirtiyor.
+ * Yalnızca üç zıplayan nokta vardı. Sorun şu: bir tavsiye turu 20-40 saniye
+ * sürebiliyor ve o süre boyunca hareketsiz üç nokta, kullanıcıya "takıldı mı?"
+ * dedirtiyor.
  *
- * Aşama metinleri o boşluğu dolduruyor. Metinler GERÇEK sırayı yansıtıyor —
- * uydurma bir ilerleme çubuğu değil: önce mesaj anlaşılıyor, sonra kaynaklar
- * taranıyor, sonra adaylar karşılaştırılıyor. Sıra kabaca doğru olduğu için
- * kullanıcıya yalan söylemiyor; yine de KESİN aşama bildirmiyor, çünkü sunucu
- * ara durum yayınlamıyor ve uydurulmuş bir kesinlik güvene zarar verir.
+ * Aşama metinleri o boşluğu dolduruyor. Metinler artık SUNUCUDAN geliyor
+ * (bkz. types/chat.ts, `ChatProgressPhase`) — bileşen kendi zamanlayıcısıyla
+ * ilerletmiyor.
+ *
+ * ÖNCEKİ HÂLİ NEDEN YETMİYORDU: aşamalar burada `setTimeout` ile
+ * değiştiriliyordu, yani ekrandaki ilerleme sunucuda olan bitenle ilgisizdi.
+ * Hızlı biten bir tur, kullanıcı hiç görmeden üç aşamayı da atlıyordu; takılan
+ * bir tur ise son aşamada durup sonsuza kadar "Analiz ediliyor" diyordu.
+ * Uydurulmuş bir kesinlik, kesinlik yokluğundan kötüdür.
+ *
+ * SUNUCU SESSİZ KALIRSA metin de değişmez ve bu doğru davranış: yalnızca bir
+ * model çağrısından oluşan turlarda (soru yanıtlama) gerçekten tek bir aşama
+ * var, üç tane varmış gibi göstermek kullanıcıya bilgi değil dekor olurdu.
  * ---------------------------------------------------------------------------
  */
 
+interface TypingIndicatorProps {
+  /** Sunucunun bildirdiği son aşama. */
+  phase: ChatProgressPhase;
+}
+
 /**
- * Aşama metinleri ve her birinin ekranda kalma süresi (ms).
+ * Aşamaların kullanıcıya görünen karşılıkları.
  *
- * İlk aşama kısa (anlama ~1-2 sn), orta aşama uzun (asıl bekleme kazıma),
- * son aşama süresiz — asıl yanıt gelene kadar orada kalıyor. Son metnin
- * dönmemesi bilinçli: sürekli değişen bir metin, uzayan beklemeyi gizlemek
- * için oyalıyormuş gibi görünürdü.
+ * METİN BURADA, SUNUCUDA DEĞİL. Tel üzerinde yalnızca anahtar taşınıyor; ifadeyi
+ * değiştirmek için sunucuya dokunmak gerekmiyor ve arayüz metni tek bir yerde
+ * duruyor.
+ *
+ * Hiçbiri KAYNAK ADI ANMIYOR — ne hangi sitenin okunduğu ne hangi servisin
+ * kullanıldığı. Kullanıcının kararına katkısı olmayan, üstelik altyapı
+ * değiştiğinde sessizce yanlışa dönecek bir ayrıntı.
  */
-const STEPS = [
-  { label: "Düşünüyor", holdMs: 2_500 },
-  { label: "Araştırılıyor", holdMs: 7_000 },
-  { label: "Analiz ediliyor", holdMs: Number.POSITIVE_INFINITY },
-] as const;
+const PHASE_LABELS: Record<ChatProgressPhase, string> = {
+  thinking: "Düşünüyor",
+  searching: "Araştırılıyor",
+  comparing: "Karşılaştırılıyor",
+};
 
-export function TypingIndicator() {
-  const [step, setStep] = useState(0);
-
-  useEffect(() => {
-    const hold = STEPS[step].holdMs;
-    if (!Number.isFinite(hold)) return;
-
-    const timer = setTimeout(() => setStep((current) => current + 1), hold);
-    return () => clearTimeout(timer);
-  }, [step]);
-
+export function TypingIndicator({ phase }: TypingIndicatorProps) {
   return (
     <div className="flex items-start gap-3">
       {/* Asistan avatarıyla aynı işaret; gösterge de asistanın konuşması. */}
@@ -52,22 +55,22 @@ export function TypingIndicator() {
 
       <div className="flex items-center gap-2 rounded-2xl rounded-tl-sm border border-border bg-surface px-4 py-3">
         {/*
-          Ekran okuyucuya SABİT bir metin gidiyor, dönen aşama adı değil.
-          Her iki saniyede bir kesilip "Araştırılıyor" duyurulması, ekran
-          okuyucu kullanan biri için kesintiden başka bir şey değil.
+          Ekran okuyucuya SABİT bir metin gidiyor, değişen aşama adı değil.
+          Her aşama değişiminde konuşmanın kesilip "Araştırılıyor" duyurulması,
+          ekran okuyucu kullanan biri için kesintiden başka bir şey değil.
         */}
         <span className="sr-only">Asistan yanıt hazırlıyor</span>
 
         <span
           /**
-           * `key` aşama numarası: React elemanı değiştirince giriş animasyonu
-           * yeniden çalışıyor, metin belirerek geliyor.
+           * `key` aşamanın kendisi: React elemanı değiştirince giriş animasyonu
+           * yeniden çalışıyor, yeni metin belirerek geliyor.
            */
-          key={step}
+          key={phase}
           aria-hidden
           className="animate-message-in text-sm text-muted"
         >
-          {STEPS[step].label}
+          {PHASE_LABELS[phase]}
         </span>
 
         <span className="flex items-center gap-1" aria-hidden>

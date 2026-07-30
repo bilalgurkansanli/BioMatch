@@ -98,6 +98,15 @@ export async function readProfile(key: string): Promise<CategoryProfile> {
  * noktalarında öğreniliyor (plan sorular üretilirken, slug ilk arama sonucunda,
  * filtreler kategori sayfası okunduğunda). Tam nesne yazan bir API, sonradan
  * öğrenilen her alanın öncekini silmesine yol açardı.
+ *
+ * `undefined` ile `null` FARKLI şeyler demek:
+ *   undefined -> alana dokunma
+ *   null      -> alanı TEMİZLE
+ *
+ * Ayrım sonradan eklendi çünkü temizleme diye bir şey yoktu ve bu, bozuk bir
+ * kaydı kalıcı hâle getiriyordu: bir kez yanlış yazılan Akakçe yolu (bkz.
+ * scrapers/akakce.ts, `isUsableCategorySlug`) hiçbir yoldan silinemiyor,
+ * kategori sonsuza kadar 404 alıyordu.
  */
 export async function writeProfile(
   key: string,
@@ -108,11 +117,21 @@ export async function writeProfile(
 ): Promise<void> {
   const current = memory.get(key) ?? EMPTY;
 
+  const clearsFilters = patch.akakceFilters === null;
+
   const next: CategoryProfile = {
     plan: patch.plan ?? current.plan,
-    akakceSlug: patch.akakceSlug ?? current.akakceSlug,
-    akakceFilters: patch.akakceFilters ?? current.akakceFilters,
-    filtersStale: patch.filtersFresh ? false : current.filtersStale,
+    akakceSlug:
+      patch.akakceSlug !== undefined ? patch.akakceSlug : current.akakceSlug,
+    akakceFilters:
+      patch.akakceFilters !== undefined
+        ? patch.akakceFilters
+        : current.akakceFilters,
+    filtersStale: clearsFilters
+      ? true
+      : patch.filtersFresh
+        ? false
+        : current.filtersStale,
   };
 
   memory.set(key, next);
@@ -121,6 +140,7 @@ export async function writeProfile(
 
   try {
     const { prisma } = await import("@/lib/prisma");
+    const { Prisma } = await import("@/generated/prisma/client");
 
     const filtersExpiresAt = patch.filtersFresh
       ? new Date(Date.now() + FILTERS_TTL_MS)
@@ -129,10 +149,22 @@ export async function writeProfile(
     /** `undefined` alanlar Prisma tarafından yok sayılır — kısmi güncelleme. */
     const data = {
       ...(patch.plan ? { plan: JSON.parse(JSON.stringify(patch.plan)) as object } : {}),
-      ...(patch.akakceSlug ? { akakceSlug: patch.akakceSlug } : {}),
-      ...(patch.akakceFilters
-        ? { akakceFilters: JSON.parse(JSON.stringify(patch.akakceFilters)) as object }
+      ...(patch.akakceSlug !== undefined ? { akakceSlug: patch.akakceSlug } : {}),
+      ...(patch.akakceFilters !== undefined
+        ? {
+            /**
+             * JSONB kolonu `null` ile temizlenmez; Prisma'nın `DbNull`
+             * göstergesi gerekir. Düz `null` verilirse Prisma bunu "JSON
+             * içeriği olarak null yaz" diye okur.
+             */
+            akakceFilters: clearsFilters
+              ? Prisma.DbNull
+              : (JSON.parse(JSON.stringify(patch.akakceFilters)) as object),
+          }
         : {}),
+      // Sözlük temizlendiyse tazelik damgası da düşer; yoksa "taze ama boş"
+      // görünür ve yenileme hiç tetiklenmez.
+      ...(clearsFilters ? { filtersExpiresAt: null } : {}),
       ...(filtersExpiresAt ? { filtersExpiresAt } : {}),
     };
 

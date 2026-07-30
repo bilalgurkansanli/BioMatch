@@ -54,8 +54,20 @@ export interface RecommendedProduct {
   /** Kullanıcıyı doğrudan satın alma sayfasına götüren link. */
   productUrl: string;
 
-  /** TL cinsinden güncel fiyat. */
+  /** TL cinsinden fiyat — okunduğu an için bkz. `fetchedAt`. */
   price: number;
+  /**
+   * Fiyatın kaynaktan OKUNDUĞU an (ISO 8601); bilinmiyorsa yok.
+   *
+   * Kartta "Fiyat 2 saat önce alındı" olarak gösteriliyor. Sebebi tek cümleyle:
+   * fiyatlar 6 saate kadar önbellekten geliyor ve kullanıcı bir sayıya bakıp
+   * karar veriyor — o sayının ne kadar eski olduğunu bilmeden verdiği karar,
+   * bizim ona söylemediğimiz bir varsayıma dayanıyor.
+   *
+   * Geçmiş sohbetlerde de doğru çalışıyor ve orada daha da değerli: iki gün
+   * önceki bir listeyi açan kullanıcı "Fiyat 2 gün önce alındı" görüyor.
+   */
+  fetchedAt?: string;
   /** 0.0 – 5.0 arası ortalama puan. Puanı yoksa null. */
   rating: number | null;
   reviewCount: number;
@@ -133,7 +145,13 @@ export interface ChatRequestBody {
   temporary?: boolean;
 }
 
-/** `POST /api/chat` başarılı yanıt gövdesi. */
+/**
+ * `POST /api/chat` başarılı yanıt gövdesi.
+ *
+ * Tel üzerinde ARTIK DOĞRUDAN GİTMİYOR: akışın son olayının içinde taşınır
+ * (bkz. `ChatStreamEvent`). Şekli değişmedi — akış yalnızca yanıtın ne zaman
+ * geldiğini değiştirdi, ne olduğunu değiştirmedi.
+ */
 export interface ChatResponseBody {
   sessionId: string;
   /** Durum makinesinin bu turdan sonraki aşaması. */
@@ -159,19 +177,63 @@ export interface ChatResponseBody {
    * yalnızca 200 dönen bir "hakkın doldu" mesajı getirir.
    */
   locked?: boolean;
-  /**
-   * Sohbetin başlığı — konuşulan ürün kategorisinin okunur adı ("oyuncu
-   * mouse"). Başlıkta ortada gösterilir.
-   *
-   * KATEGORİ PLANINDAN gelir (bkz. lib/chat/plan.ts, `CategoryPlan.label`),
-   * kullanıcının ilk mesajından değil. Ham mesaj başlık olarak kullanılsaydı
-   * "acaba 1500 tl altı bi mouse önerir misin" gibi bir cümle olduğu gibi
-   * tepeye yazılırdı; asistanın o cümleden ÇIKARDIĞI ürün ise tam olarak
-   * aranan şey.
-   *
-   * Plan yoksa alan HİÇ GÖNDERİLMEZ ve arayüz başlığı çizmez. Kullanıcı
-   * ürünle ilgisiz bir şey yazdığında (`stage` hâlâ `PRODUCT_TYPE`) kategori
-   * belirlenmemiş demektir; oraya bir şey yazmak uydurmak olurdu.
-   */
-  title?: string;
 }
+
+/**
+ * ---------------------------------------------------------------------------
+ * Akış sözleşmesi
+ * ---------------------------------------------------------------------------
+ * Bir tavsiye turu 20-40 saniye sürebiliyor ve kullanıcı o süre boyunca tek
+ * bir "yazıyor" göstergesine bakıyordu. Gösterge aşama metinlerini KENDİ
+ * ZAMANLAYICISIYLA değiştiriyordu — yani ekranda gördüğü ilerleme sunucuda
+ * olan bitenle ilgisiz, tahmine dayalı bir animasyondu.
+ *
+ * Artık sunucu turun neresinde olduğunu söylüyor.
+ * ---------------------------------------------------------------------------
+ */
+
+/**
+ * Turun kullanıcıya bildirilen aşaması.
+ *
+ * ÜÇ TANE ve daha fazlası bilerek yok. Aşama listesi uzadıkça gösterge bir
+ * ilerleme bildirimi olmaktan çıkıp okunması gereken bir günlüğe dönüşüyor;
+ * kullanıcının bu ekrandan ihtiyacı olan tek şey "çalışıyor ve kabaca nerede".
+ *
+ * İSİMLER KAYNAKTAN BAĞIMSIZ. Hangi siteyi okuduğumuz, hangi aracı servisi
+ * kullandığımız kullanıcının kararına hiçbir şey katmaz; ayrıca bu bilgi
+ * arayüze sızarsa altyapı değiştiğinde (kaynak eklenmesi, yedeğe düşülmesi)
+ * kullanıcıya gösterilen metin sessizce yalan söylemeye başlar. Aşamalar
+ * NE YAPILDIĞINI söylüyor, NEREDE yapıldığını değil.
+ *
+ *   thinking   — mesaj çözümleniyor / soru yanıtlanıyor
+ *   searching  — aday ürün havuzu toplanıyor
+ *   comparing  — adaylar karşılaştırılıyor ve sıralanıyor
+ */
+export type ChatProgressPhase = "thinking" | "searching" | "comparing";
+
+/**
+ * Akıştaki tek bir satır (NDJSON — satır başına bir JSON nesnesi).
+ *
+ * Neden SSE değil: SSE'nin getirdiği şey (olay adları, otomatik yeniden
+ * bağlanma, `Last-Event-ID`) burada işe yaramıyor. Tur tek yönlü ve tek
+ * seferlik; yarıda kopan bir turu "kaldığı yerden" sürdürmek mümkün değil,
+ * çünkü sunucu tarafında saklanan bir kısmi yanıt yok. NDJSON ise `fetch`in
+ * gövdesini satır satır okumaktan fazlasını gerektirmiyor.
+ *
+ * SIRALAMA GARANTİSİ: sıfır veya daha fazla `progress`, ardından TEK bir
+ * `done` ya da `error`. Terminal olay gelmeden akış kapanırsa istemci bunu
+ * kesinti sayar (bkz. components/chat/ChatContainer.tsx).
+ */
+export type ChatStreamEvent =
+  | { type: "progress"; phase: ChatProgressPhase }
+  /** Turun sonucu; akış öncesi doğrudan dönen gövdenin AYNISI. */
+  | { type: "done"; body: ChatResponseBody }
+  /**
+   * Tur tamamlanamadı.
+   *
+   * HTTP durumu yine 200 ve bu kaçınılmaz: durum satırı gövdenin ilk
+   * baytından önce yazılıyor, hata ise ilk bayttan sonra ortaya çıkıyor.
+   * Bedeli, hatanın durum kodu yerine olay tipinden okunması; karşılığında
+   * kullanıcı ilk saniyede yanıt akmaya başladığını görüyor.
+   */
+  | { type: "error"; error: string };
