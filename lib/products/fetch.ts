@@ -16,6 +16,7 @@ import {
   fetchAkakceCategory,
   fetchAkakceFilters,
   generalizeSlug,
+  isUsableCategorySlug,
 } from "./scrapers/akakce";
 import { inferTags, matchesCategory } from "./scrapers/parse";
 import {
@@ -196,6 +197,12 @@ function normalize(
     sellerCount: scraped.sellerCount,
     // Arama sonuçlarında yalnızca satıştaki ürünler listelenir.
     inStock: true,
+    /**
+     * Fiyatın okunduğu an. Ürün önbelleğe bu damgayla giriyor, yani sonraki
+     * isabetlerde de gerçek okuma anını taşımaya devam ediyor
+     * (bkz. lib/products/catalog.ts, `fetchedAt`).
+     */
+    fetchedAt: new Date().toISOString(),
     imageUrl: scraped.imageUrl ?? `/products/${category}.svg`,
     productUrl: scraped.productUrl,
     // Teknik özellikler ürün sayfasında; arama sonucundan güvenilir çıkarılamaz.
@@ -263,47 +270,25 @@ function matchesPreferences(
 interface CategoryRoute {
   slug: string;
   filter: FilterMatch | null;
-  /** Akakçe'ye URL'den geçirilecek fiyat bandı; yoksa null. */
-  priceBand: { from: number; to: number } | null;
 }
 
 /**
- * Bütçeyi Akakçe'nin URL bandına çevirir.
+ * FİYAT BANDI KALDIRILDI (2026-07-30).
  *
- * Neden değerli: banda girmeyen ürünler HİÇ ÇEKİLMİYOR. Eskiden 32 ürün
- * geliyor, bütçe süzgeci çoğunu eliyor ve elde 3-4 aday kalıyordu; şimdi
- * gelen 32 ürünün tamamı bütçe içinde.
+ * Bütçe bir dönem Akakçe'ye URL'den de geçiriliyordu
+ * (`/mouse.html/1600-2200tl`) ve gerekçesi sağlamdı: banda girmeyen ürün hiç
+ * çekilmiyor, gelen 32 ürünün tamamı bütçe içinde oluyordu.
  *
- * Bant, kendi bütçe tabanımızla aynı mantığı kullanıyor (hedef ±%20, küçük
- * bütçelerde ±%30) — bkz. `budgetFloor`. Üst uca tolerans ekleniyor çünkü
- * `matchesBudget` de ekliyor; URL daha darsa kendi süzgecimizden önce ürün
- * kaybederdik.
+ * Bugün o yol Akakçe'nin robots.txt'inde yasaklı (`Disallow: /*tl$`), yani
+ * istek hiç gönderilmiyor. Sonucu SESSİZ bir bozulmaydı: bütçeli her arama
+ * kategori sayfasını okuyamıyor, "0 ürün" görüp aramaya geri düşüyor ve
+ * kategori filtresinin sağladığı doğruluğu tamamen kaybediyordu — üstelik
+ * boşa giden bir çekim bedeliyle (ölçüldü 2026-07-30).
  *
- * YUVARLAMA kasıtlı: bant önbellek anahtarına giriyor. Yuvarlanmasaydı
- * "5000 TL" ile "5100 TL" diyen iki kullanıcı ayrı önbellek satırı üretir ve
- * Firecrawl'a iki ayrı istek giderdi.
+ * Bütçe süzgeci kendi kodumuzda zaten var (bkz. `matchesBudget` ve aşağıdaki
+ * bütçe tabanı merdiveni); kaybettiğimiz tek şey havuzun bütçeye önceden
+ * daraltılmasıydı.
  */
-const PRICE_BAND_ROUNDING = 100;
-
-function priceBandFor(
-  budgetMin: number | null | undefined,
-  budgetMax: number | null | undefined,
-): { from: number; to: number } | null {
-  if (typeof budgetMax !== "number" || budgetMax <= 0) return null;
-
-  const floor = typeof budgetMin === "number" ? budgetMin : budgetFloor(budgetMax);
-  if (floor === null) return null;
-
-  const round = (value: number, direction: "down" | "up") =>
-    direction === "down"
-      ? Math.max(0, Math.floor(value / PRICE_BAND_ROUNDING) * PRICE_BAND_ROUNDING)
-      : Math.ceil(value / PRICE_BAND_ROUNDING) * PRICE_BAND_ROUNDING;
-
-  const from = round(floor, "down");
-  const to = round(budgetMax * (1 + BUDGET_TOLERANCE), "up");
-
-  return to > from ? { from, to } : null;
-}
 
 /**
  * Bu arama kategori sayfasından yapılabilir mi, yapılırsa hangi filtreyle?
@@ -320,11 +305,36 @@ function priceBandFor(
 async function resolveRoute(
   plan: CategoryPlan,
   preferences: Record<string, string>,
-  budgetMin: number | null | undefined,
-  budgetMax: number | null | undefined,
 ): Promise<CategoryRoute | null> {
   const profile = await readProfile(plan.key);
   if (!profile.akakceSlug) return null;
+
+  /**
+   * KAYITLI YOL AKLA YATKIN MI?
+   *
+   * Okurken de doğrulanması şart, çünkü hasar zaten yazılmış durumda: 14
+   * kategori profilinin 6'sında yol olarak `tr` ya da `dp` duruyordu — ikisi de
+   * Akakçe'ye ait değil, yedek pazaryerlerinin adreslerinden sızmıştı (bkz.
+   * scrapers/akakce.ts, `dominantCategorySlug`). Yazma tarafını düzeltmek
+   * yalnızca yeni hasarı önler; var olan satırlar sonsuza kadar 404 üretmeye
+   * devam ederdi.
+   *
+   * Kayıt SİLİNİR, yok sayılmaz: bu tur aramaya düşünce doğru yol yeniden
+   * öğrenilecek. Yok saymak yeterli olsaydı bile, bozuk satırı bırakmak bir
+   * sonraki okuyucuyu aynı tuzağa çağırırdı.
+   */
+  if (!isUsableCategorySlug(profile.akakceSlug)) {
+    console.warn(
+      `[route] Kayıtlı Akakçe yolu geçersiz ("${profile.akakceSlug}"), ` +
+        `siliniyor: ${plan.key}`,
+    );
+
+    afterResponse(() =>
+      writeProfile(plan.key, { akakceSlug: null, akakceFilters: null }),
+    );
+
+    return null;
+  }
 
   const slug = profile.akakceSlug;
 
@@ -357,17 +367,7 @@ async function resolveRoute(
 
   const filter = groups ? matchAkakceFilter(plan, preferences, groups) : null;
 
-  /**
-   * Nitelik filtresi VARSA fiyat bandı kullanılmaz — Akakçe ikisini birlikte
-   * kabul etmiyor (404). Seçim netse doğruluk lehine yapılıyor: yanlış SINIFTAN
-   * ürün göstermek, bütçe dışı ürün göstermekten daha kötü. Bütçe zaten kendi
-   * kodumuzda ayrıca süzülüyor, nitelik ise süzülemiyor.
-   */
-  return {
-    slug,
-    filter,
-    priceBand: filter ? null : priceBandFor(budgetMin, budgetMax),
-  };
+  return { slug, filter };
 }
 
 /**
@@ -430,7 +430,6 @@ async function fetchCategoryRoute(
       route.filter?.urlForm ?? null,
       signal,
       page,
-      route.priceBand,
     );
 
     return [
@@ -460,8 +459,6 @@ async function buildPool(
   preferences: Record<string, string>,
   searchDepth: number,
   budgetMs: number,
-  budgetMin: number | null | undefined,
-  budgetMax: number | null | undefined,
 ): Promise<
   Pick<ProductQueryResult, "products" | "source" | "failures" | "marketplaces">
 > {
@@ -520,24 +517,28 @@ async function buildPool(
    * `searchAllMarketplaces`'i tamamen atlıyor, yani başka bir kaynak etkinken
    * onu sessizce devre dışı bırakırdı.
    */
-  const route = plainQuery
-    ? await resolveRoute(plan, preferences, budgetMin, budgetMax)
-    : null;
+  const route = plainQuery ? await resolveRoute(plan, preferences) : null;
 
   if (route) {
     console.info(
       `[route] Akakçe kategorisi "${route.slug}"` +
         (route.filter
           ? ` + filtre "${route.filter.urlForm}" (${route.filter.group}: ${route.filter.label})`
-          : route.priceBand
-            ? ` + fiyat ${route.priceBand.from}-${route.priceBand.to} TL`
-            : " (filtresiz)"),
+          : " (filtresiz)"),
     );
   }
 
   const products: CatalogProduct[] = [];
   const failures: ProductQueryResult["failures"] = [];
   let liveQueries = 0;
+  /**
+   * Bu turda bozuk yol kaydı silindi mi?
+   *
+   * Öğrenme bloğunu açması için gerekiyor: kayıt silindiği anda elimizde zaten
+   * doğru yolu taşıyan taze bir Akakçe arama sonucu var. Bunu kullanmazsak
+   * kategori bir tur daha yolsuz kalır ve kullanıcı filtresiz bir liste görür.
+   */
+  let routeCleared = false;
 
   try {
     for (const page of pages) {
@@ -548,10 +549,7 @@ async function buildPool(
        */
       const key = cacheKey(
         plan.key,
-        route
-          ? `cat:${route.slug}/${route.filter?.urlForm ?? ""}` +
-            (route.priceBand ? `/${route.priceBand.from}-${route.priceBand.to}` : "")
-          : searchQuery,
+        route ? `cat:${route.slug}/${route.filter?.urlForm ?? ""}` : searchQuery,
         page,
       );
 
@@ -581,6 +579,35 @@ async function buildPool(
         console.warn(
           `[route] Kategori yolu sonuç vermedi (${route.slug}), aramaya dönülüyor.`,
         );
+
+        /**
+         * Sayfa YOKSA (404) yol kaydı silinir.
+         *
+         * Aksi hâlde her arama aynı var olmayan adrese gidip aynı bedeli
+         * ödüyor: bir Firecrawl çağrısı, tekrar denemesi ve saniyeler.
+         * Ölçülen sonuç buydu — `mouse` kategorisi her turda 404 alıyor,
+         * bütçenin bir kısmı yanıyor, üst üste birkaç turda devre kesici
+         * açılıyor ve uygulama görselleri eksik yedek scraper'lara düşüyordu.
+         *
+         * Yalnızca 404'te siliniyor, "sonuç boş" durumunda DEĞİL: geçici bir
+         * çekim arızası ya da fiyat bandına ürün girmemesi de boş liste
+         * üretebiliyor ve bunlar sağlam bir yolu silmek için sebep değil.
+         */
+        const notFound = results.some((result) => result.error?.includes("404"));
+
+        if (notFound) {
+          console.warn(
+            `[route] "${route.slug}" adresi Akakçe'de yok; kayıt siliniyor ` +
+              `ve yol yeniden öğrenilecek.`,
+          );
+
+          afterResponse(() =>
+            writeProfile(plan.key, { akakceSlug: null, akakceFilters: null }),
+          );
+
+          routeCleared = true;
+        }
+
         results = await searchAllMarketplaces(searchQuery, controller.signal, page);
       }
 
@@ -609,16 +636,29 @@ async function buildPool(
        * Bir sonraki arama artık kategori sayfasına gidebilir ve filtre
        * uygulayabilir.
        */
-      if (!route && scrapedAll.length > 0) {
+      if ((!route || routeCleared) && scrapedAll.length > 0) {
         const dominant = dominantCategorySlug(scrapedAll);
 
         if (dominant) {
           const slug = generalizeSlug(dominant, plan.searchTerm);
-          console.info(
-            `[route] Kategori yolu öğrenildi: ${plan.key} -> ${slug}` +
-              (slug === dominant ? "" : ` (çoğunluk "${dominant}" genelleştirildi)`),
-          );
-          afterResponse(() => writeProfile(plan.key, { akakceSlug: slug }));
+
+          /**
+           * Genelleştirme SONRASI da doğrulanır: `generalizeSlug` yolu
+           * kısaltabiliyor ve kısalttığı şey kullanıcının arama terimi.
+           * "TR" ya da "PS" gibi iki harfli bir terim, buradan geçerse
+           * kategoriyi yeniden zehirlerdi.
+           */
+          if (isUsableCategorySlug(slug)) {
+            console.info(
+              `[route] Kategori yolu öğrenildi: ${plan.key} -> ${slug}` +
+                (slug === dominant ? "" : ` (çoğunluk "${dominant}" genelleştirildi)`),
+            );
+            afterResponse(() => writeProfile(plan.key, { akakceSlug: slug }));
+          } else {
+            console.warn(
+              `[route] Öğrenilen yol geçersiz göründü ("${slug}"), yazılmadı.`,
+            );
+          }
         }
       }
 
@@ -731,8 +771,6 @@ export async function fetchProducts(
     preferences,
     query.searchDepth ?? 0,
     query.budgetMs ?? SCRAPE_BUDGET_MS,
-    query.budgetMin,
-    query.budgetMax,
   );
 
   const available = pool.products.filter((product) => product.inStock);

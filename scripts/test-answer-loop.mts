@@ -228,6 +228,112 @@ console.log("\n--- Sayaç yanlış yere artmıyor ---");
   // Soru sorulmamışken sayaç hiç artmamalı.
   const noQuestion = applyUnderstanding(freshState(), MISSED, null, null);
   check("bekleyen soru yokken sayaç 0", noQuestion.missedAnswers, 0);
+
+  // Kategori GERÇEKTEN değiştiyse sayaç sıfırlanır: soru artık geçersiz.
+  const yeniPlan: CategoryPlan = { ...PLAN, key: "kulaklik", label: "kulaklık" };
+  const changed = applyUnderstanding(
+    base,
+    { ...MISSED, categoryLabel: "kulaklık" },
+    USAGE,
+    yeniPlan,
+  );
+  check("kategori değişimi sayacı sıfırlar", changed.missedAnswers, 0);
+}
+
+// ---------------------------------------------------------------------------
+// 5) "Yatay bisiklet" hatası — düzeltme ilerleme SANILMAMALI
+// ---------------------------------------------------------------------------
+// Gözlemlendi 2026-07-30: kullanıcı "Yatay Bisiklet" yazdı, asistan yol/dağ/
+// şehir bisikleti sordu. Kullanıcı "Hayır, yatay bisiklet yani sabit yerinde
+// duran" diye düzeltti. Model `categoryLabel: "yatay bisiklet"` çıkardı — alan
+// dolu olduğu için eski koşul bunu ilerleme saydı, ama kategori anahtarı AYNI
+// olduğu için plan yenilenmedi. Hiçbir şey değişmedi ve aynı soru harfi harfine
+// tekrar soruldu.
+
+console.log("\n--- Aynı kategoriye çözülen düzeltme ---");
+
+{
+  const state = freshState();
+
+  /** Modelin gerçek çıktısı (ölçüldü): etiket dolu, cevap yok. */
+  const duzeltme: Understanding = {
+    ...MISSED,
+    categoryLabel: "yatay bisiklet",
+  };
+
+  /**
+   * `newPlan` AYNI anahtarla geliyor — kategori değişmedi. Route bu durumda
+   * planı yenilemiyor; testin taklit ettiği şey de bu.
+   */
+  const ayniPlan: CategoryPlan = { ...PLAN, key: PLAN.key };
+  const sonra = applyUnderstanding(state, duzeltme, USAGE, ayniPlan);
+
+  check("aynı kategoriye çözülen düzeltme KAÇIRMA sayılır", sonra.missedAnswers, 1);
+  check("soru hâlâ bekliyor", pendingQuestion(sonra)?.id, "usage");
+
+  const mesaj = questionMessage(sonra, USAGE);
+  check(
+    "mesaj AYNEN tekrarlanmıyor",
+    mesaj.content === questionMessage(state, USAGE).content,
+    false,
+  );
+
+  // İkinci düzeltme denemesinde soru atlanıyor, kullanıcı kilitli kalmıyor.
+  const ikinci = applyUnderstanding(sonra, duzeltme, USAGE, ayniPlan);
+  check("ikinci denemede soru atlanıyor", ikinci.preferences.usage, NO_PREFERENCE);
+  check("sıradaki soruya geçiliyor", pendingQuestion(ikinci)?.id, "shape");
+}
+
+// ---------------------------------------------------------------------------
+// 6) Plan DÜZELTİLDİĞİNDE: yeni sorular sorulur, eski cevaplar düşer
+// ---------------------------------------------------------------------------
+// Route, kullanıcı soruları reddettiğinde planı AYNI kategori için yeniden
+// kuruyor ve `planCorrected` bayrağını veriyor. Kategori anahtarı değişmediği
+// için `applyUnderstanding` bunu kendi başına anlayamaz.
+
+console.log("\n--- Plan düzeltmesi ---");
+
+{
+  const DIRENC: PlanQuestion = {
+    id: "resistance",
+    prompt: "Direnç sistemi nasıl olsun?",
+    options: [
+      { label: "Manyetik", value: "magnetic" },
+      { label: "Mekanik", value: "mechanical" },
+    ],
+  };
+
+  /** Düzeltilmiş plan: anahtar AYNI, sorular tamamen farklı. */
+  const duzeltilmis: CategoryPlan = { ...PLAN, questions: [DIRENC] };
+
+  // Kullanıcı bir kez kaçırdı ve eski soruya cevap vermişti.
+  const oncesi = applyUnderstanding(
+    { ...freshState(), preferences: { usage: "gaming" }, shownIds: ["x:1"] },
+    MISSED,
+    SHAPE,
+    null,
+  );
+  check("ön koşul: sayaç 1", oncesi.missedAnswers, 1);
+
+  const sonra = applyUnderstanding(
+    oncesi,
+    { ...MISSED, categoryLabel: "yatay bisiklet" },
+    SHAPE,
+    duzeltilmis,
+    true,
+  );
+
+  check("yeni soru soruluyor", pendingQuestion(sonra)?.id, "resistance");
+  check("eski cevap düştü", sonra.preferences.usage, undefined);
+  check("gösterilen ürünler sıfırlandı", sonra.shownIds, []);
+  check("sayaç sıfırlandı", sonra.missedAnswers, 0);
+
+  const mesaj = questionMessage(sonra, DIRENC);
+  check(
+    "mesaj 'anlayamadım' DEĞİL — plan düzeldi, kullanıcı hata yapmadı",
+    mesaj.content.startsWith("Bunu tam anlayamadım."),
+    false,
+  );
 }
 
 console.log(

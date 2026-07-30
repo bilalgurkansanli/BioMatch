@@ -5,9 +5,16 @@ import { useState } from "react";
 import Image from "next/image";
 import { ExternalLink, ImageOff, Star, Store } from "lucide-react";
 
+import { useIsMounted } from "./useIsMounted";
+
 import { InteractiveHoverButton } from "@/components/ui/interactive-hover-button";
 import { MARKETPLACE_META, marketplaceLabel } from "@/lib/marketplaces";
-import { cn, formatCompactNumber, formatPrice } from "@/lib/utils";
+import {
+  cn,
+  formatCompactNumber,
+  formatPrice,
+  formatRelativeTime,
+} from "@/lib/utils";
 import type { RecommendedProduct } from "@/types/chat";
 
 interface ProductCardProps {
@@ -31,6 +38,31 @@ const RANK_STYLES: Record<number, string> = {
  */
 export function ProductCard({ product, className }: ProductCardProps) {
   const [hasImageError, setHasImageError] = useState(false);
+
+  /**
+   * "Fiyat 2 saat önce alındı" metni.
+   *
+   * YALNIZCA TARAYICIDA hesaplanıyor. Göreli zaman "şimdi"ye bağlı, bu kart ise
+   * sunucuda da çizilebiliyor (bkz. app/s/[token]/page.tsx — paylaşılan sohbet);
+   * sunucunun yazdığı metinle istemcinin hesapladığı metin arasındaki saniyeler
+   * hidrasyon uyuşmazlığı demek (bkz. ./useIsMounted).
+   *
+   * Bedeli ilk karede metnin olmaması. Alternatifi (`suppressHydrationWarning`)
+   * uyarıyı susturur ama uyuşmazlığın kendisini bırakır — susturulan uyarı,
+   * çözülmüş bir sorun değil.
+   *
+   * ZAMANLAYICI YOK: metin ilk çizime sabit. Sekme saatlerce açık kalırsa
+   * "az önce" bir süre sonra yaşlanır; asıl değerli durum (günler önceki bir
+   * sohbetin açılması) doğru hesaplanıyor ve kart başına bir sayaç kurmak o
+   * küçük sapma için ağır bir bedel. Kesin an `title` ve `dateTime` içinde
+   * duruyor.
+   */
+  const isMounted = useIsMounted();
+
+  const priceAge =
+    isMounted && product.fetchedAt
+      ? formatRelativeTime(product.fetchedAt)
+      : null;
 
   const marketplace = MARKETPLACE_META[product.marketplace];
   const showImage = Boolean(product.imageUrl) && !hasImageError;
@@ -248,10 +280,46 @@ export function ProductCard({ product, className }: ProductCardProps) {
         ) : null}
 
         {/* --- Fiyat + CTA (kartın en altına yaslanır) --- */}
-        <div className="mt-auto flex items-center justify-between gap-2 pt-2">
-          <span className="text-lg font-semibold tracking-tight">
-            {formatPrice(product.price)}
-          </span>
+        {/*
+          `items-end` — `items-center` DEĞİL: fiyatın altına tazelik satırı
+          eklendi ve sol sütun iki satır oldu. Ortalama hizada düğme, fiyat ile
+          notun ARASINA denk geliyordu; alta hizalanınca düğme fiyat satırının
+          hizasında kalıyor.
+        */}
+        <div className="mt-auto flex items-end justify-between gap-2 pt-2">
+          {/* `min-w-0`: uzun fiyat + not düğmeyi kartın dışına itmesin. */}
+          <div className="flex min-w-0 flex-col">
+            <span className="text-lg font-semibold tracking-tight">
+              {formatPrice(product.price)}
+            </span>
+
+            {/*
+              --- FİYAT TAZELİĞİ ---
+              Fiyatlar 6 saate kadar önbellekten geliyor (bkz.
+              lib/products/cache.ts) ve bu süre içinde mağazada değişebiliyor.
+              Kullanıcı bu sayıya bakıp karar veriyor; sayının ne kadar eski
+              olduğunu söylemezsek, verdiği karar ona hiç söylemediğimiz bir
+              varsayıma dayanıyor olur.
+
+              YERİ BİLİNÇLİ: tam fiyatın altında. Uyarı, uyardığı şeyin yanında
+              dururken okunuyor — giriş kutusunun altındaki genel sorumluluk
+              notundan bu yüzden çıkarılmıştı (bkz.
+              components/chat/ChatContainer.tsx).
+
+              `<time>` + `title`: kova kaba ("2 saat önce") ama kesin an
+              kaybolmuyor; imleci üstüne getiren kullanıcı tam tarihi görüyor,
+              yardımcı teknolojiler de makine okunur damgayı alıyor.
+            */}
+            {priceAge && product.fetchedAt ? (
+              <time
+                dateTime={product.fetchedAt}
+                title={new Date(product.fetchedAt).toLocaleString("tr-TR")}
+                className="truncate text-[10px] leading-tight text-muted"
+              >
+                Fiyat {priceAge} alındı
+              </time>
+            ) : null}
+          </div>
 
           {/*
             İkon `ArrowRight` DEĞİL: bu bağlantı yeni sekmede başka bir siteye

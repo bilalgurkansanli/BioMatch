@@ -4,10 +4,18 @@ import { Logo } from "@/components/brand/Logo";
 import { cn } from "@/lib/utils";
 import type { ChatMessage } from "@/types/chat";
 
-import { ProductCard } from "./ProductCard";
+import type { AuthUser } from "./AuthButton";
+import { RecommendationView } from "./RecommendationView";
 
 interface MessageBubbleProps {
   message: ChatMessage;
+  /**
+   * Giriş yapmış kullanıcı — YALNIZCA avatarı çizmek için.
+   *
+   * Misafirde null ve o durumda jenerik ikona düşülüyor. Bileşen bunun dışında
+   * kullanıcıyla ilgili hiçbir şey bilmiyor; saf sunum kalıyor.
+   */
+  user?: AuthUser | null;
 }
 
 /**
@@ -26,65 +34,30 @@ function formatTime(isoDate: string): string {
 }
 
 /**
- * Ürün ızgarasında tek bir kartın yerleşimi — yalnızca `lg` ve üstü.
- *
- * NEDEN 6 SÜTUN: sabit `lg:grid-cols-3` ızgarada 4 ürün 3+1'e bölünüyordu ve
- * tek başına kalan dördüncü kart, sol kenara yaslı boşlukla birlikte kırık
- * görünüyordu. 6 sütun hem 3'e hem 2'ye tam bölündüğü için her adet kendi
- * düzenini kurabiliyor — 12 sütun da işe yarardı ama gereksiz.
- *
- * Adede göre:
- *   1  -> ortada tek kart
- *   2  -> ortada iki kart (3'lünün kart genişliğiyle aynı; yarım genişlik
- *         yapsaydık aynı sohbette kartlar birbirinden farklı boyutta olurdu)
- *   3  -> yan yana üç
- *   4  -> 2 + 2
- *   5  -> 3 + 2, alttakiler ÜSTTEKİLERİN KESİŞİMİNE oturur: alt kart 2.–3.
- *         sütunu kaplar, yani üstteki 1. (1–2) ve 2. (3–4) kartın tam arasına
- *   6+ -> satır başına üç
- *
- * `col-start` verilen kartlar bir sonraki satıra kendiliğinden düşer: ızgara
- * yerleştirme algoritması, istenen sütunun boş olduğu ilk satırı arıyor.
- */
-function gridItemClass(count: number, index: number): string {
-  if (count === 1) return "lg:col-span-2 lg:col-start-3";
-
-  if (count === 2) {
-    return index === 0
-      ? "lg:col-span-2 lg:col-start-2"
-      : "lg:col-span-2 lg:col-start-4";
-  }
-
-  if (count === 4) return "lg:col-span-3";
-
-  if (count === 5) {
-    if (index === 3) return "lg:col-span-2 lg:col-start-2";
-    if (index === 4) return "lg:col-span-2 lg:col-start-4";
-    return "lg:col-span-2";
-  }
-
-  // 3, 6 ve üstü: satır başına üç, artan kart normal akışta devam eder.
-  return "lg:col-span-2";
-}
-
-/**
  * Tek bir sohbet mesajını çizer.
  *
  * Saf sunum bileşenidir. Üç görünüm üretebilir:
  *   1. Kullanıcı mesajı — sağa yaslı, marka renginde balon
  *   2. Asistan mesajı   — sola yaslı, yüzey renginde balon
- *   3. Tavsiye mesajı   — asistan balonunun altında ürün kartları ızgarası
+ *   3. Tavsiye mesajı   — asistan balonunun altında ürün listesi
+ *
+ * Tavsiye listesinin NASIL çizildiği (kart ızgarası mı karşılaştırma tablosu mu)
+ * buranın işi değil; `RecommendationView` kendi içinde çözüyor. Ayrım, balon
+ * düzenini ürün gösteriminin ayrıntılarından ayırıyor.
  *
  * `SYSTEM` rolündeki mesajlar bağlamı yeniden kurmak için saklanır ama
  * kullanıcıya gösterilmez.
  */
-export function MessageBubble({ message }: MessageBubbleProps) {
+export function MessageBubble({ message, user = null }: MessageBubbleProps) {
   if (message.role === "SYSTEM") {
     return null;
   }
 
   const isUser = message.role === "USER";
   const recommendations = message.recommendations ?? [];
+
+  /** Boş dizge de "yok" sayılır: Google bazı hesaplarda alanı boş döndürüyor. */
+  const avatarUrl = user?.avatarUrl?.trim() ? user.avatarUrl : null;
 
   return (
     <div className="animate-message-in flex flex-col gap-3">
@@ -97,23 +70,54 @@ export function MessageBubble({ message }: MessageBubbleProps) {
         {/* Avatar */}
         <span
           className={cn(
-            "mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full",
-            isUser
-              ? "bg-surface-muted text-muted"
-              : /**
-                 * Asistan tarafında zemin YOK.
-                 *
-                 * Logo şeffaf zeminli ve kendi renklerini taşıyor; arkasına
-                 * `bg-brand/10` koymak markanın rengini ikinci bir renkle
-                 * çerçevelemek olurdu. Kullanıcı tarafında zemin kalıyor,
-                 * çünkü oradaki jenerik ikonun tek ayırt edici işareti o.
-                 */
-                "",
+            "mt-0.5 flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-full",
+            /**
+             * Zemin YALNIZCA fotoğraf YOKKEN.
+             *
+             * Asistan tarafında logo şeffaf zeminli ve kendi renklerini
+             * taşıyor; arkasına renk koymak markayı ikinci bir renkle
+             * çerçevelemek olurdu. Kullanıcı tarafında ise fotoğraf varsa
+             * zemin görünmüyor bile — ama `overflow-hidden` ile birlikte
+             * kalması, yüklenmemiş bir görselin arkasında boş bir delik
+             * bırakmıyor.
+             */
+            isUser && !avatarUrl && "bg-surface-muted text-muted",
           )}
           aria-hidden
         >
           {isUser ? (
-            <UserIcon className="size-4" />
+            avatarUrl ? (
+              /*
+                `next/image` DEĞİL düz `<img>` — SidebarAccount'taki aynı
+                gerekçe: Google'ın avatar host'unu izinli listeye eklemek
+                gerekirdi ve sağlayıcı adresini değiştirdiğinde avatar sessizce
+                kırılırdı. 32 piksellik tek görsel için bu takas ters.
+
+                `referrerPolicy="no-referrer"`: Google bazı hesaplarda
+                referrer gönderen isteklere 403 dönüyor ve avatar boş kalıyor.
+              */
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={avatarUrl}
+                alt=""
+                width={32}
+                height={32}
+                className="size-8 rounded-full object-cover"
+                referrerPolicy="no-referrer"
+              />
+            ) : user ? (
+              /*
+                Giriş yapılmış ama fotoğraf yok — jenerik ikon yerine baş harf.
+                Kenar çubuğundaki hesap satırı da aynı şeyi yapıyor; iki yerde
+                aynı kullanıcı için iki farklı yedek göstermek tutarsız olurdu.
+              */
+              <span className="text-xs font-semibold text-brand">
+                {user.name.trim().charAt(0).toLocaleUpperCase("tr-TR")}
+              </span>
+            ) : (
+              // Misafir: gösterilecek bir kimlik yok.
+              <UserIcon className="size-4" />
+            )
           ) : (
             /**
              * Sohbetteki her asistan mesajının başında marka işareti duruyor;
@@ -151,24 +155,9 @@ export function MessageBubble({ message }: MessageBubbleProps) {
         </div>
       </div>
 
-      {/* Ürün tavsiyeleri — balonun altında, tam genişlikte ızgara */}
+      {/* Ürün tavsiyeleri — balonun altında, tam genişlikte */}
       {recommendations.length > 0 ? (
-        <ul
-          className="grid gap-3 pl-11 sm:grid-cols-2 lg:grid-cols-6"
-          aria-label="Önerilen ürünler"
-        >
-          {recommendations.map((product, index) => (
-            <li
-              key={product.id}
-              className={cn(
-                "flex",
-                gridItemClass(recommendations.length, index),
-              )}
-            >
-              <ProductCard product={product} className="w-full" />
-            </li>
-          ))}
-        </ul>
+        <RecommendationView products={recommendations} />
       ) : null}
     </div>
   );

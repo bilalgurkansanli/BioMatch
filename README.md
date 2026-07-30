@@ -44,13 +44,15 @@ BioMatch/
 │   │   ├── ChatSidebar.tsx     # Client — önceki sohbetler
 │   │   ├── WelcomeGate.tsx     # Client — misafir / giriş çatalı
 │   │   ├── ChatInput.tsx       # Client — otomatik büyüyen textarea
-│   │   ├── use*.ts             # Giriş, misafir modu, geçmiş kancaları
+│   │   ├── use*.ts             # Giriş, misafir modu, geçmiş, montaj kancaları
 │   │   ├── AuthButton.tsx      # Sunum — giriş durumu
 │   │   ├── MessageBubble.tsx   # Sunum — kullanıcı / asistan / tavsiye balonu
+│   │   ├── RecommendationView.tsx   # Kart ızgarası ↔ karşılaştırma anahtarı
+│   │   ├── ProductComparison.tsx    # Sunum — karşılaştırma tablosu
 │   │   ├── ProductCard.tsx     # Sunum — tek ürün kartı
 │   │   ├── QuickReplies.tsx    # Sunum — hazır cevap butonları
 │   │   ├── StageProgress.tsx   # Sunum — durum makinesi göstergesi
-│   │   └── TypingIndicator.tsx # Sunum — "yazıyor" animasyonu
+│   │   └── TypingIndicator.tsx # Sunum — bekleme göstergesi + aşama metni
 │   └── ui/                   # Paylaşılan atomik bileşenler
 ├── lib/
 │   ├── chat/
@@ -63,6 +65,7 @@ BioMatch/
 │   │   ├── safety.ts         # Metin temizleme, yasak kategori, enjeksiyon sınırı
 │   │   ├── select.ts         # Havuzdan son seçim ve gerekçeler
 │   │   ├── session-store.ts  # Prisma / bellek saklama
+│   │   ├── stream.ts         # Yanıt akışı: yazan ve okuyan taraf
 │   │   ├── tier.ts           # Katman sınırları (misafir / üye)
 │   │   └── understand.ts     # NLU: Claude + kural tabanlı yedek
 │   ├── products/
@@ -101,8 +104,148 @@ Diğer tüm sohbet bileşenleri saf sunum bileşenidir — veri çekmez, durum t
 Sunucuyla sözleşme `types/chat.ts` içindedir:
 
 ```
-POST /api/chat   ChatRequestBody  ->  ChatResponseBody
+POST /api/chat   ChatRequestBody  ->  ChatStreamEvent akışı (NDJSON)
 ```
+
+### Yanıt akış hâlinde gelir
+
+Bir tavsiye turu ölçülen en kötü hâlde **32 saniye** sürüyor ve kullanıcı bu
+sürenin tamamını tek bir "yazıyor" göstergesine bakarak geçiriyordu. Artık
+sunucu turun neresinde olduğunu söylüyor; gövde akışın son olayı olarak gelir.
+
+Ölçüm (2026-07-30, aynı tur):
+
+| Olay | Geliş anı |
+| ---- | --------- |
+| `progress: thinking` | 0 ms |
+| `progress: searching` | 2.272 ms |
+| `progress: comparing` | 28.661 ms |
+| `done` (gövde) | 32.395 ms |
+
+Biçim NDJSON: satır başına bir JSON nesnesi, sonda tek bir `done` ya da
+`error`. Protokolün iki yarısı da tek dosyada
+([lib/chat/stream.ts](lib/chat/stream.ts)) — yazan taraf sunucuda, okuyan taraf
+tarayıcıda, satır biçimi ortada.
+
+**Hızlı retler akışa girmez.** Hız sınırı (429) ve doğrulama hataları (400) düz
+JSON döner: durum satırı gövdenin ilk baytıyla birlikte gittiği için, akış
+açıldığı anda durum kodu 200'e çakılır ve bu retler doğru kodlarını
+kaybederdi. Aynı sebeple akış içindeki arıza `error` olayı olarak taşınır,
+500 olarak değil.
+
+**Aşamalar üç tane ve kaynak adı anmıyor.** Kullanıcının bu ekrandan ihtiyacı
+olan tek şey "çalışıyor ve kabaca nerede"; hangi sitenin okunduğu kararına
+hiçbir şey katmaz ve arayüze sızarsa altyapı değiştiğinde gösterilen metin
+sessizce yanlışa döner. Metinler sunucuda değil arayüzde tutulur — tel üzerinde
+yalnızca anahtar gider ([components/chat/TypingIndicator.tsx](components/chat/TypingIndicator.tsx)).
+
+Havuz derinleştirme ayrı bir aşama **almaz**: aynı işin devamı, yani ekrandaki
+`searching` zaten doğru. Yalnızca bir model çağrısından oluşan turlar (soru
+yanıtlama) da tek aşamada kalır — üç aşama varmış gibi göstermek bilgi değil
+dekor olurdu.
+
+> Gösterge daha önce aşama metinlerini **kendi zamanlayıcısıyla** değiştiriyordu,
+> yani ekrandaki ilerleme sunucuda olan bitenle ilgisizdi: hızlı biten tur üç
+> aşamayı da atlıyor, takılan tur son aşamada sonsuza kadar duruyordu.
+
+`npm run test:e2e` akışı satır satır okur ve her aşamanın geliş anını yazdırır.
+Bildirimlerin gövdeyle **aynı anda** gelmesi, akış diye adlandırılmış ama
+tamponlanan bir yanıt demektir (araya giren bir vekil bunu sessizce yapabiliyor;
+`cache-control: no-transform` ve `x-accel-buffering: no` başlıkları bu yüzden
+var).
+
+### Fiyat tazeliği
+
+Fiyatlar **6 saate kadar** önbellekten geliyor ve bu süre içinde mağazada
+değişebiliyor. Kart bunu artık söylüyor: fiyatın tam altında **"Fiyat 2 saat
+önce alındı"**. Kullanıcı bir sayıya bakıp karar veriyor; sayının ne kadar eski
+olduğunu söylemezsek, verdiği karar ona hiç söylemediğimiz bir varsayıma
+dayanıyor olur.
+
+Damga ürünle birlikte taşınıyor (`CatalogProduct.fetchedAt` →
+`RecommendedProduct.fetchedAt`) ve **çekim anını** gösteriyor, önbellekten
+okunma anını değil. Ölçüm (2026-07-30): aynı sorgunun önbellek isabetinde damga
+`01:01:54.664` olarak aynı kaldı ve yaş 4 sn → **95 sn** oldu. Tersi
+yazılsaydı her önbellek isabetinde fiyat yeniden "az önce" olur ve tazelik
+bilgisi tam olarak bayatladığı yerde yalan söylerdi.
+
+Geçmiş sohbetlerde de doğru çalışıyor ve orada daha değerli: iki gün önceki bir
+listeyi açan kullanıcı "Fiyat 2 gün önce alındı" görüyor.
+
+Mock katalog satırlarında damga **yok** ve olmaması doğru — elle yazılmış sabit
+veriye çekim anı koymak, çekilmemiş bir fiyatın çekildiğini söylemek olurdu.
+
+**Göreli zaman yalnızca tarayıcıda hesaplanıyor** (`useIsMounted` —
+`useSyncExternalStore` üzerine kurulu). Zorunlu: çıktı "şimdi"ye bağlı, kartlar
+ise sunucuda da çiziliyor (`/s/{token}`), yani doğrudan render'da hesaplamak
+hidrasyon uyuşmazlığı demek. `useEffect` + `setState` de aynı işi yapardı ama
+efekt gövdesinde senkron `setState` cascading render tetikliyor ve lint kuralı
+bunu reddediyor; `useSyncExternalStore` sunucu ile istemci anlık görüntüsünün
+farklı olabildiği tek API.
+
+Sayaç **yok**: metin ilk çizime sabit. Sekme saatlerce açık kalırsa "az önce"
+yaşlanır; kart başına bir zamanlayıcı o küçük sapma için ağır bir bedel. Kesin
+an `title` ve `dateTime` içinde duruyor.
+
+### Karşılaştırma tablosu
+
+Izgara tek tek ürünleri iyi anlatıyor ama kullanıcının listeye bakarken sorduğu
+soru "bunların **farkı** ne". Tavsiyenin üstündeki anahtar aynı kümeyi tabloya
+çeviriyor: **Kartlar ↔ Karşılaştır**.
+
+**Ek maliyeti yok.** Tablo, kartların çizdiği aynı `RecommendedProduct`
+nesnesinden besleniyor — ne bir istek, ne bir model çağrısı.
+
+İkisi aynı anda gösterilmiyor. Tabloyu kartların altına eklemek aynı veriyi iki
+kez çizmek ve her tavsiyeyi iki ekran boyuna uzatmak olurdu. Varsayılan kartlar:
+tablo veriyi daha yoğun gösteriyor ama görsel ve "İncele" düğmesi taşımıyor, ilk
+temasta ürünü tanımak için kart gerekiyor.
+
+**Ürünler satır, özellikler sütun** — klasik karşılaştırma tablolarının tersi.
+Sebep adet: liste 6 ürün olabiliyor ve 6 sütuna ürün adları sığmıyor, telefonda
+hiç sığmıyor. 6 satır ise sohbetin geri kalanı gibi aşağı akıyor; "en ucuz
+hangisi" sorusu bir satırı değil bir sütunu taramak oluyor ve gözün işi aynı.
+
+**Sütunlar veriye göre elenir.** Her üründe aynı değeri taşıyan bir sütun
+karşılaştırmaya hiçbir şey katmaz. Akakçe yolunda "Kaynak" sütunu tam olarak
+böyle — bütün satırlar aynı kaynaktan geliyor ve sütun kendiliğinden düşüyor.
+Fiyat ve F/P bu kuralın dışında: eşit çıktıklarında bile kullanıcının görmek
+istediği şey onlar.
+
+| Sütun | Koşul |
+| ----- | ----- |
+| Ürün, Fiyat, F/P | Her zaman |
+| Güven | En az bir üründe puan ya da mağaza sayısı varsa |
+| Marka | Markalar birbirinden farklıysa |
+| Kaynak | Ürünler farklı kaynaklardan geldiyse |
+
+**Vurgu gösterilen değere göre hesaplanır**, ham değere göre değil. Ölçüm
+(2026-07-30, 4 mouse'luk gerçek liste): F/P sütununda iki satır da "72"
+yazıyordu ama arkada 0,7231 ile 0,7198 olduğu için yalnızca biri "en yüksek"
+işaretini alıyordu. Kullanıcı arkadaki sayıyı görmüyor; gördüğü şey iki eşit
+değer ve birinin sebepsiz işaretlenmesi. Artık eşit **görünen** hücreler eşit
+sayılıyor ve ikisi de işaretleniyor. Ondalık göstermek (72,3 / 72,0) reddedildi:
+skor küme içinde normalize edilmiş göreceli bir değer, ondalık basamak ona
+olmayan bir hassasiyet atfeder.
+
+Vurgu **yalnızca farklılık varsa** konur — altı ürünün altısında da "en ucuz"
+yazan bir sütun hiçbir şey söylemez. Karışık kaynaklı listelerde güven sütunu
+vurgusuz kalır: "4,6 puan" ile "12 mağaza" arasında bir "daha iyi" tanımlamak,
+olmayan bir ölçüyü uydurmak olurdu.
+
+Tablonun altında tek satırlık fiyat tazeliği notu var ("Fiyatlar 3 dakika önce
+alındı"), en **eski** damgaya göre. Görünüm değiştiren kullanıcı bilgiyi
+kaybetmemeli: aynı fiyatın bir görünümde tarihli, diğerinde tarihsiz görünmesi,
+iki görünümden birinin eksik olduğunu söyler. Damgalar aynı kovaya düşmüyorsa
+cümle "en fazla" ile kurulur — en eski damga, listedeki hiçbir fiyatın aşamadığı
+yaş. Not kaydırma kabının **dışında**: içinde olsaydı tabloyla birlikte yana
+kayar ve dar ekranda görünmez olurdu.
+
+> **Teknik özellik sütunu yok.** Canlı yolda `specs` her zaman boş geliyor —
+> arama sonucu sayfası bu veriyi taşımıyor ve ürün sayfasını okumak ürün başına
+> ayrı bir çekim demek (bkz. [lib/products/fetch.ts](lib/products/fetch.ts),
+> `normalize`). Üretimde hiç dolmayacak sütunlar eklemek tabloyu bakılmayan boş
+> hücrelerle şişirirdi.
 
 ### Kullanıcı soru sorarsa
 

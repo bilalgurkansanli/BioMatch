@@ -332,12 +332,17 @@ export function stageFor(state: ConversationState): ConversationStage {
  * @param asked    Bu mesaj gönderilmeden önce sorulmuş olan soru.
  * @param newPlan  Kategori değiştiyse yeni plan (route tarafından üretilir);
  *                 değişmediyse null.
+ * @param planCorrected Plan, kullanıcının "bu sorular ürünüme uymuyor"
+ *                 itirazı üzerine AYNI kategori için yeniden kuruldu mu?
+ *                 Anahtar değişmediği için buradan anlaşılamıyor, söylenmesi
+ *                 gerekiyor.
  */
 export function applyUnderstanding(
   state: ConversationState,
   understanding: Understanding,
   asked: PlanQuestion | null,
   newPlan: CategoryPlan | null,
+  planCorrected = false,
 ): ConversationState {
   const preferences = { ...state.preferences };
 
@@ -350,21 +355,51 @@ export function applyUnderstanding(
   }
 
   /**
-   * Soru soruldu ama cevap ÇÖZÜLEMEDİ mi?
+   * Kategori değişirse (kullanıcı "aslında kulaklık bakıyorum" derse) o
+   * kategoriye ait cevaplar geçersizdir — yalnızca kategoriden bağımsız
+   * alanlar (öncelik, bütçe) taşınır.
+   */
+  const categoryChanged =
+    newPlan !== null && newPlan.key !== state.productCategory;
+
+  /**
+   * Plan DEĞİŞTİ mi — kategori değişmesi ŞART DEĞİL.
    *
-   * "Çözülemedi" dar tanımlı — aşağıdaki hiçbiri sayılmaz:
-   *   - kullanıcı bilgi sordu (`question`): akış zaten cevap verip devam ediyor
-   *   - bütçe söyledi: bu da bir ilerleme, soru boşa gitmedi
-   *   - kategori değiştirdi: soru artık geçersiz, sayacın anlamı kalmadı
+   * Düzeltme durumunda anahtar aynı kalıyor ama sorular tamamen yenileniyor.
+   * Eski cevaplar artık var olmayan soru kimliklerine ait, gösterilmiş ürünler
+   * de yanlış anlaşılmış bir kategoriye — ikisi de temizlenmeli. Bu yüzden
+   * aşağıda `categoryChanged` yerine bu değer kullanılıyor.
+   */
+  const planChanged = categoryChanged || (planCorrected && newPlan !== null);
+
+  /**
+   * Bu tur GERÇEKTEN İLERLEDİ Mİ?
    *
-   * Bu ayrım olmadan sayaç meşru turlarda da artar ve kullanıcı hiç hata
-   * yapmadan sorusu atlanmış olurdu.
+   * Soru "hangi alanlar boş" değil, "durum yerinden oynadı mı". Aradaki fark
+   * bir hataya mal oldu (gözlemlendi 2026-07-30):
+   *
+   *   Kullanıcı "Yatay Bisiklet" yazdı, asistan yol/dağ/şehir bisikleti
+   *   sordu — yanlış sorular. Kullanıcı "Hayır, yatay bisiklet yani sabit
+   *   yerinde duran" diye DÜZELTTİ. Model bundan `categoryLabel: "yatay
+   *   bisiklet"` çıkardı; alan dolduğu için eski koşul bunu "ilerleme" saydı
+   *   ve sayaç artmadı. Ama kategori anahtarı AYNI çıktığı (`yatay-bisiklet`)
+   *   için plan da yenilenmedi. Sonuç: hiçbir şey değişmedi ve asistan aynı
+   *   soruyu harfi harfine tekrar sordu.
+   *
+   * `categoryLabel` dolu olması ilerleme DEĞİL; ilerleme, o etiketin gerçekten
+   * yeni bir plan üretmesi. Ölçüt artık `categoryChanged`.
+   *
+   * İlerleme sayılan durumlar:
+   *   - cevap çözüldü
+   *   - kullanıcı bilgi sordu: akış zaten cevap verip devam ediyor
+   *   - bütçe söyledi
+   *   - kategori GERÇEKTEN değişti: soru artık geçersiz, sayacın anlamı kalmadı
    */
   const missedThisTurn =
     asked !== null &&
     understanding.answer === null &&
     understanding.question === null &&
-    understanding.categoryLabel === null &&
+    !planChanged &&
     !understanding.budgetIrrelevant &&
     understanding.budgetMin === null &&
     understanding.budgetMax === null;
@@ -384,15 +419,7 @@ export function applyUnderstanding(
     preferences[asked.id] = NO_PREFERENCE;
   }
 
-  /**
-   * Kategori değişirse (kullanıcı "aslında kulaklık bakıyorum" derse) o
-   * kategoriye ait cevaplar geçersizdir — yalnızca kategoriden bağımsız
-   * alanlar (öncelik, bütçe) taşınır.
-   */
-  const categoryChanged =
-    newPlan !== null && newPlan.key !== state.productCategory;
-
-  const carriedPreferences = categoryChanged
+  const carriedPreferences = planChanged
     ? Object.fromEntries(
         Object.entries(preferences).filter(([key]) =>
           [PRIORITY_KEY, BUDGET_QUESTION.id].includes(key),
@@ -412,13 +439,18 @@ export function applyUnderstanding(
      * mouse ararken dışlanan marka kulaklık aramasını kısıtlamamalı, mouse
      * listesi de kulaklık sayfasında "zaten gösterildi" sayılmamalı.
      */
-    shownIds: categoryChanged ? [] : state.shownIds,
-    excludedBrands: categoryChanged ? [] : state.excludedBrands,
-    searchDepth: categoryChanged ? 0 : state.searchDepth,
+    shownIds: planChanged ? [] : state.shownIds,
+    excludedBrands: planChanged ? [] : state.excludedBrands,
+    searchDepth: planChanged ? 0 : state.searchDepth,
     /**
      * İstenen ürün sayısı kategori değişince sıfırlanır: "mouse için 6 tane
      * göster" diyen kullanıcı, kulaklığa geçtiğinde de altı ürün istediğini
      * söylemiş olmaz. Aynı kategoride kaldığı sürece ise korunur.
+     */
+    /**
+     * Burada BİLEREK `planChanged` değil `categoryChanged` var: plan düzeltmesi
+     * kategori değişimi değil. "3 tane göster" diyen kullanıcı, sorularımızı
+     * düzelttiği için isteğini kaybetmemeli.
      */
     requestedCount: categoryChanged
       ? (understanding.requestedCount ?? null)
@@ -427,12 +459,12 @@ export function applyUnderstanding(
      * Kategori değişince liste de geçersizdir: kullanıcı artık kulaklık
      * bakıyorsa, mouse listesi hakkında soru sormuyor demektir.
      */
-    lastRecommendations: categoryChanged ? [] : (state.lastRecommendations ?? []),
+    lastRecommendations: planChanged ? [] : (state.lastRecommendations ?? []),
     /**
      * Soru atlandıysa sayaç da sıfırlanır: sıradaki soru temiz bir sayfayla
      * başlamalı, önceki sorunun başarısızlığını devralmamalı.
      */
-    missedAnswers: categoryChanged || giveUp ? 0 : missedAnswers,
+    missedAnswers: planChanged || giveUp ? 0 : missedAnswers,
   };
 }
 

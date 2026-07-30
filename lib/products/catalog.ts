@@ -46,6 +46,24 @@ export interface CatalogProduct {
   imageUrl: string | null;
   productUrl: string;
 
+  /**
+   * Bu fiyatın kaynaktan OKUNDUĞU an (ISO 8601).
+   *
+   * Fiyatlar 6 saate kadar önbellekten geliyor (bkz. lib/products/cache.ts) ve
+   * bu süre içinde mağazada değişebiliyor. Damga, kartın "fiyat ne kadar taze"
+   * sorusunu cevaplayabilmesi için taşınıyor.
+   *
+   * OPSİYONEL çünkü her ürünün bir okuma anı yok: mock katalog satırları elle
+   * yazılmış sabit veri (bkz. `CATALOG`). Onlara bir zaman damgası koymak,
+   * çekilmemiş bir fiyatın çekildiğini söylemek olurdu.
+   *
+   * Önbellekten dönen üründe de DOLU kalır ve kalması şart: damga ürünün
+   * çekildiği anı gösteriyor, önbellekten okunduğu anı değil. İkincisini
+   * yazsaydık her önbellek isabetinde fiyat yeniden "az önce" olur ve tazelik
+   * bilgisi tam olarak bayatladığı yerde yalan söylerdi.
+   */
+  fetchedAt?: string;
+
   /** Kartta rozet olarak gösterilen teknik özellikler. */
   specs: Record<string, string>;
 

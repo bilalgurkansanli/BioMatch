@@ -110,33 +110,32 @@ function searchUrl(query: string, page: number): string {
  *
  *   /kulaklik.html                          kategori, 32 ürün
  *   /kulaklik/kulak-ici-kulaklik.html       nitelik filtresi, 32 ürün, 0 kulak üstü
- *   /kulaklik.html/0-3000tl                 fiyat filtresi, hepsi <= 2999 TL
  *   /kulaklik/kulak-ici-kulaklik.html/0-3000tl   -> 404, İKİSİ BİRLEŞMİYOR
  *
- * Bu yüzden nitelik filtresi URL'den, fiyat filtresi kendi kodumuzdan
- * uygulanıyor. Zaten doğru bölünme: bizim bütçemiz bir TAVAN değil hedef bandı
- * (4.000–6.000 gibi) ve `0-3000tl` bunu ifade edemez.
+ * FİYAT BANDI ARTIK KULLANILMIYOR (2026-07-30).
+ *
+ * Bir dönem `/kulaklik.html/2000-6000tl` biçiminde bant ekleniyordu ve o gün
+ * çalışıyordu. Bugün Akakçe'nin robots.txt'i bu yolu açıkça yasaklıyor:
+ *
+ *   Disallow: /*tl$
+ *
+ * Bizim robots denetimimiz (bkz. scrapers/http.ts) haklı olarak isteği hiç
+ * göndermiyordu, ama bunun sonucu SESSİZDİ: bantlı her istek "0 ürün" gibi
+ * görünüyor, akış aramaya geri düşüyor ve BÜTÇELİ HER ARAMA fazladan bir tur
+ * ödüyordu (ölçüldü 2026-07-30 — kategori sayfası hiç okunamıyordu).
+ *
+ * Kaybımız yok: bütçe zaten kendi kodumuzda süzülüyor (bkz. fetch.ts,
+ * `matchesBudget` ve bütçe tabanı merdiveni) ve bizim bütçemiz bir tavan değil
+ * hedef bandı — `0-3000tl` onu zaten ifade edemiyordu.
  */
 export function categoryUrl(
   slug: string,
   filterUrlForm: string | null,
   page: number,
-  priceBand: { from: number; to: number } | null = null,
 ): string {
   const path = filterUrlForm ? `${slug}/${filterUrlForm}.html` : `${slug}.html`;
 
-  /**
-   * Fiyat bandı YALNIZCA nitelik filtresi yokken eklenir — ikisi birleşmiyor
-   * (`/a/b.html/0-3000tl` -> 404, ölçüldü). Çağıran taraf zaten bu kuralı
-   * uyguluyor; buradaki kontrol yanlış bir çağrının sessizce 404 üretmesini
-   * engelliyor.
-   *
-   * Biçim `{alt}-{üst}tl` ve keyfi bant kabul ediyor: `/kulaklik.html/2000-6000tl`
-   * -> 32 ürün, 2014–5999 TL (ölçüldü 2026-07-29).
-   */
-  const band = !filterUrlForm && priceBand ? `/${priceBand.from}-${priceBand.to}tl` : "";
-
-  const url = `${BASE}/${path}${band}`;
+  const url = `${BASE}/${path}`;
   return page > 1 ? `${url}?p=${page}` : url;
 }
 
@@ -200,21 +199,79 @@ export function generalizeSlug(slug: string, searchTerm: string): string {
   return slug.endsWith(`-${general}`) ? general : slug;
 }
 
+/**
+ * Kategori yolu OLAMAYACAK ilk yol parçaları.
+ *
+ * Bu liste bir üretim arızasının kalıntısı (gözlemlendi 2026-07-30): 14
+ * kategori profilinin 6'sında Akakçe yolu olarak `tr` ya da `dp` yazıyordu.
+ * İkisi de Akakçe'ye ait değil — `dp` Amazon'un ürün yolu (`/dp/B0...`), `tr`
+ * ise MediaMarkt gibi sitelerin dil öneki (`/tr/product/...`). Asıl hata
+ * aşağıdaki `dominantCategorySlug` içinde düzeltildi (artık yalnızca Akakçe
+ * ürünleri oy veriyor); bu liste ikinci kemer.
+ *
+ * Zararın büyüklüğü şuradan geliyordu: bir kez yazılan yol her aramada
+ * `akakce.com/tr/...` isteğine dönüşüyor, 404 alıyor, saniyeler yanıyor ve
+ * kategori sayfası filtreleri hiç kurulamıyordu.
+ */
+const NON_CATEGORY_SLUGS = new Set([
+  "tr", "en", "de", "www", "com", "net", "dp", "gp", "b", "p", "s",
+  "ara", "arama", "urun", "product", "search", "sr",
+]);
+
+/**
+ * Bu yol gerçekten bir Akakçe kategorisi olabilir mi?
+ *
+ * DIŞARI AÇIK: hem öğrenirken (yazmadan önce) hem okurken kullanılıyor.
+ * Okurken de bakılması şart — veritabanında zaten yazılmış bozuk satırlar var
+ * ve onların kendiliğinden düzelmesinin tek yolu bu.
+ */
+export function isUsableCategorySlug(slug: string | null): slug is string {
+  if (!slug) return false;
+  if (slug.length < 3) return false;
+  if (NON_CATEGORY_SLUGS.has(slug)) return false;
+
+  // Yalnızca rakamdan oluşan parça bir kategori değil, kimliktir.
+  return !/^\d+$/.test(slug);
+}
+
 export function dominantCategorySlug(
-  products: { productUrl: string }[],
+  products: { productUrl: string; marketplace?: string }[],
 ): string | null {
   const counts = new Map<string, number>();
 
   for (const product of products) {
+    /**
+     * YALNIZCA AKAKÇE ÜRÜNLERİ OY VERİR.
+     *
+     * Buradaki eksik kontrol gerçek bir arızaya yol açtı (2026-07-30).
+     * `buildPool` bu fonksiyona `searchAllMarketplaces` çıktısını veriyor ve o
+     * çıktı, Akakçe düştüğünde YEDEK pazaryerlerinin ürünlerini taşıyor. Onların
+     * adreslerinden okunan ilk yol parçası (`/dp/`, `/tr/`) Akakçe kategorisi
+     * diye kaydediliyordu.
+     *
+     * Sonuç bir kısır döngüydü: Akakçe bir kez tökezliyor -> yedeğe düşülüyor
+     * -> o kategoriye bozuk yol yazılıyor -> sonraki HER arama 404 alıp saniye
+     * harcıyor -> bütçe taşıyor -> yine yedeğe düşülüyor. Kullanıcı tarafındaki
+     * belirtisi, görselleri eksik Hepsiburada listeleriydi.
+     */
+    if (product.marketplace !== undefined && product.marketplace !== "AKAKCE") {
+      continue;
+    }
+
     let path = product.productUrl;
     try {
-      path = new URL(product.productUrl, BASE).pathname;
+      const parsed = new URL(product.productUrl, BASE);
+
+      // Mutlak adres başka bir siteye gidiyorsa Akakçe yolu taşımıyor demektir.
+      if (!parsed.host.endsWith("akakce.com")) continue;
+
+      path = parsed.pathname;
     } catch {
       /* göreli yol; olduğu gibi kullan */
     }
 
     const slug = categorySlugOf(path);
-    if (slug) counts.set(slug, (counts.get(slug) ?? 0) + 1);
+    if (isUsableCategorySlug(slug)) counts.set(slug, (counts.get(slug) ?? 0) + 1);
   }
 
   let best: string | null = null;
@@ -566,9 +623,8 @@ export async function fetchAkakceCategory(
   filterUrlForm: string | null,
   signal: AbortSignal,
   page: number,
-  priceBand: { from: number; to: number } | null = null,
 ): Promise<ScrapedProduct[]> {
-  const url = categoryUrl(slug, filterUrlForm, page, priceBand);
+  const url = categoryUrl(slug, filterUrlForm, page);
 
   if (!(await isAllowedByRobots(url))) {
     throw new ScrapeError(`robots.txt bu yolu yasaklıyor: ${url}`);

@@ -21,8 +21,6 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export interface SessionTranscriptResponse {
   stage: ConversationStage;
   messages: ChatMessage[];
-  /** Konuşulan ürün kategorisinin adı; belirlenmemişse yok. */
-  title?: string;
 }
 
 export async function GET(

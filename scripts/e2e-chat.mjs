@@ -14,7 +14,17 @@
 
 const BASE = process.env.BASE ?? "http://localhost:3000";
 
+/**
+ * Bir turu gönderir ve AKIŞI okur (NDJSON — bkz. lib/chat/stream.ts).
+ *
+ * Aşama olaylarının GELİŞ ANI da kaydediliyor. Betiğin işi sonucu yazdırmak
+ * ama akışın çalıştığının tek kanıtı bu zamanlar: gövdeyle aynı anda gelen
+ * bildirimler, akış diye adlandırılmış ama aslında tamponlanan bir yanıt
+ * demektir (araya giren bir vekil bunu sessizce yapabiliyor).
+ */
 async function post(body) {
+  const startedAt = Date.now();
+
   const res = await fetch(`${BASE}/api/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -22,10 +32,50 @@ async function post(body) {
     signal: AbortSignal.timeout(60_000),
   });
 
+  // Hızlı retler (429/400) düz JSON döner; akış yalnızca 200 yanıtlarda var.
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
   }
-  return res.json();
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+
+  let buffer = "";
+  let result = null;
+  const phases = [];
+
+  const consume = (line) => {
+    if (line.trim().length === 0) return;
+
+    const event = JSON.parse(line);
+
+    if (event.type === "progress") {
+      phases.push(`${event.phase} (${Date.now() - startedAt} ms)`);
+    } else if (event.type === "error") {
+      throw new Error(event.error);
+    } else if (event.type === "done") {
+      result = event.body;
+    }
+  };
+
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+
+    buffer += decoder.decode(value, { stream: true });
+
+    // Son parça yarım bir satır olabilir; tamamlanana kadar tamponda kalır.
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+
+    for (const line of lines) consume(line);
+  }
+
+  consume(buffer);
+
+  if (!result) throw new Error("Akış, 'done' olayı gelmeden kapandı.");
+
+  return { ...result, phases };
 }
 
 async function conversation(label, turns) {
@@ -40,6 +90,8 @@ async function conversation(label, turns) {
 
   console.log(`\n=== ${label} === (${Date.now() - startedAt} ms)`);
   console.log("aşama:", last.stage);
+  // Son turun akışında bildirilen aşamalar ve geliş anları.
+  console.log("akış:", last.phases.join(" → ") || "(bildirim yok)");
   console.log("yanıt:", last.message.content.split("\n")[0]);
 
   const recommendations = last.message.recommendations ?? [];
