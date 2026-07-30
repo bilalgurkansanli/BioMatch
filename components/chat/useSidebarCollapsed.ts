@@ -12,7 +12,7 @@ import { useCallback, useSyncExternalStore } from "react";
  * `useState` + `useEffect` yerine `useSyncExternalStore` — değer React'in
  * değil `localStorage`'ın. Efekt içinde `setState` çağırmak hem cascading
  * render üretiyor hem de projedeki lint kuralına takılıyor; aynı desen
- * `useGuestMode` ve `useConsent` içinde de kullanılıyor.
+ * `useConsent` ve `useIsMounted` içinde de kullanılıyor.
  * ---------------------------------------------------------------------------
  */
 

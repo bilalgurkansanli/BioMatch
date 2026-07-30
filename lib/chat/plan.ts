@@ -1,12 +1,12 @@
-import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 
 import { findCategory } from "@/lib/products/catalog";
 import { afterResponse } from "@/lib/products/after-response";
 import { readProfile, writeProfile } from "@/lib/products/category-profile";
 
-import { cachedSystem, describeApiError } from "./llm-error";
-import { CHAT_MODEL, PLAN_TIMEOUT_MS, anthropicClient } from "./models";
+import { describeApiError } from "./llm-error";
+import { PLAN_TIMEOUT_MS } from "./models";
+import { callModel, isLlmConfigured } from "./provider";
 import {
   SYSTEM_IDENTITY,
   USER_TEXT_CLOSE,
@@ -96,8 +96,6 @@ export interface CategoryPlan {
   /** Planın nereden geldiği; teşhis için. */
   source: "curated" | "llm" | "fallback";
 }
-
-const MODEL = CHAT_MODEL;
 
 /**
  * Üretilen soru ve seçenek sayısı sınırları.
@@ -482,7 +480,7 @@ export async function buildCategoryPlan(
   }
 
   // 4. LLM yoksa sade plana düş.
-  if (!process.env.ANTHROPIC_API_KEY) {
+  if (!isLlmConfigured()) {
     return { plan: fallbackPlan(cleanLabel), disallowed: false };
   }
 
@@ -507,29 +505,23 @@ export async function buildCategoryPlan(
 
   // 5. LLM ile üret
   try {
-    const client = anthropicClient(PLAN_TIMEOUT_MS, 1);
-
-    const response = await client.messages.parse({
-      model: MODEL,
-      /** `thinking` ve `effort` YOK: Haiku 4.5 ikisini de 400 ile reddeder. */
-      output_config: { format: zodOutputFormat(PlanSchema) },
-      max_tokens: 1024,
-      system: cachedSystem(`${SYSTEM_IDENTITY}\n\n${PLAN_PROMPT}`),
-      messages: [
-        {
-          role: "user",
-          content:
-            `Ürün kategorisi:\n${USER_TEXT_OPEN}\n${cleanLabel}\n${USER_TEXT_CLOSE}` +
-            contextBlock,
-        },
-      ],
+    const { parsed, refused } = await callModel({
+      schema: PlanSchema,
+      system: `${SYSTEM_IDENTITY}\n\n${PLAN_PROMPT}`,
+      user:
+        `Ürün kategorisi:\n${USER_TEXT_OPEN}\n${cleanLabel}\n${USER_TEXT_CLOSE}` +
+        contextBlock,
+      maxTokens: 1024,
+      timeoutMs: PLAN_TIMEOUT_MS,
+      /** Plan kategori başına bir kez üretiliyor; bir kez daha denemeye değer. */
+      maxRetries: 1,
+      cacheSystem: true,
     });
 
-    if (response.stop_reason === "refusal") {
+    if (refused) {
       return { plan: null, disallowed: true };
     }
 
-    const parsed = response.parsed_output;
     if (!parsed) return { plan: fallbackPlan(cleanLabel), disallowed: false };
 
     if (!parsed.allowed) return { plan: null, disallowed: true };

@@ -3,10 +3,10 @@
  * LLM hatalarını loga yazılabilir hâle getirme
  * ---------------------------------------------------------------------------
  * Ham hata nesnesi ASLA loglanmaz: bazı HTTP istemcileri hata nesnesine isteğin
- * kendisini (başlıklar dahil) iliştirir. Sunucunun `ANTHROPIC_API_KEY`'i bu
- * yolla log dosyasına düşebilir — açık kaynak bir projede bu, kurulumu yapan
- * herkesin sorunu olurdu. Dışarı yalnızca durum kodu ve maskelenmiş mesaj
- * çıkar.
+ * kendisini (başlıklar dahil) iliştirir. Sunucunun model anahtarı (hangi
+ * sağlayıcı olursa olsun) bu yolla log dosyasına düşebilir — açık kaynak bir
+ * projede bu, kurulumu yapan herkesin sorunu olurdu. Dışarı yalnızca durum kodu
+ * ve maskelenmiş mesaj çıkar.
  * ---------------------------------------------------------------------------
  */
 
@@ -56,7 +56,15 @@ export function describeApiError(cause: unknown): string {
  *
  * Son savunma hattı: hata mesajının içinde anahtar geçmemesi gerekir ama bunu
  * sağlayan taraf biz değiliz. Ucuz bir güvence.
+ *
+ * İKİ SAĞLAYICI, İKİ KALIP. Gemini anahtarları `AIza` ile başlıyor ve Google'ın
+ * hata gövdeleri isteği yansıtabiliyor. Yalnızca Anthropic kalıbı maskelenmiş
+ * olsaydı, sağlayıcı değiştiği gün bu dosyanın verdiği güvence sessizce ortadan
+ * kalkardı — ve bunu kimse fark etmezdi, çünkü kod hâlâ "maskeliyor" gibi
+ * görünürdü.
  */
 export function redactKeys(text: string): string {
-  return text.replace(/sk-ant-[A-Za-z0-9_-]+/g, "sk-ant-***");
+  return text
+    .replace(/sk-ant-[A-Za-z0-9_-]+/g, "sk-ant-***")
+    .replace(/AIza[A-Za-z0-9_-]{10,}/g, "AIza***");
 }

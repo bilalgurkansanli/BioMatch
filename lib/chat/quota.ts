@@ -115,8 +115,13 @@ export function quotaIdentity(input: {
    * Varsayılan `"search"` HİÇ önek eklemiyor. Eklenseydi üretimdeki bütün
    * özetler değişir ve herkesin harcanmış hakkı bir anda sıfırlanırdı —
    * misafirin ömürlük hakkı düşünülünce sessiz ve geri alınamaz bir hata.
+   *
+   * `"message"` — tur başına harcanan mesaj sayacı (bkz. lib/chat/tier.ts,
+   * `messageLimitsFor`). Arama sayacından ayrı tutulması ŞART: ikisi aynı
+   * satıra yazsaydı bir bilgi sorusu arama hakkını yer, dört soru soran
+   * kullanıcı hiç ürün göremezdi.
    */
-  scope?: "search" | "about";
+  scope?: "search" | "about" | "message";
 }): string {
   const scoped = input.userId ? `user:${input.userId}` : `ip:${input.clientKey}`;
   const namespaced =

@@ -25,7 +25,8 @@ import {
  * (bkz. lib/theme.ts) ve React'in ondan haberi yok. Kendi kopyasını tutan bir
  * durum, ilk render'da yanlış ikonu çizerdi.
  *
- * Aynı kalıp `useGuestMode` içinde de kullanılıyor; ikisi de aynı sebeple.
+ * Aynı kalıp `useConsent`, `useSidebarCollapsed` ve `useIsMounted` içinde de
+ * kullanılıyor; hepsi aynı sebeple.
  * ---------------------------------------------------------------------------
  */
 

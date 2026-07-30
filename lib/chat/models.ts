@@ -30,6 +30,25 @@ export const CHAT_MODEL = "claude-haiku-4-5";
 
 /**
  * ---------------------------------------------------------------------------
+ * YEDEK SAĞLAYICI — Gemini
+ * ---------------------------------------------------------------------------
+ * Trafik büyüyüp Claude maliyeti ağırlaşırsa ortama `GEMINI_API_KEY` yazılması
+ * yeterli: sistem olduğu gibi Gemini üzerinden yürür (bkz. lib/chat/provider.ts).
+ *
+ * Model adı ORTAM DEĞİŞKENİYLE ezilebilir ve bu bilinçli. Sağlayıcıların model
+ * adları sık değişiyor; koda gömülü tek bir ad, aylar sonra anahtarı girip
+ * "çalışmıyor" diyen biri için teşhis edilmesi zor bir 404 demek olurdu.
+ * Değiştirmek için kod dağıtmak gerekmiyor.
+ */
+export const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash";
+
+/** API kökü. Ayrı sabit: kurumsal/vekilli kurulumlar bunu değiştiriyor. */
+export const GEMINI_ENDPOINT =
+  process.env.GEMINI_ENDPOINT?.trim() ||
+  "https://generativelanguage.googleapis.com/v1beta";
+
+/**
+ * ---------------------------------------------------------------------------
  * Süre sınırları
  * ---------------------------------------------------------------------------
  * SDK'nın varsayılan süre sınırı 10 DAKİKA. Bu, 30-45 saniyelik bir sunucusuz

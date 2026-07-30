@@ -18,7 +18,41 @@ function frameAncestors(): string {
   return ["'self'", ...configured].join(" ");
 }
 
+/**
+ * Geliştirme sunucusuna BAŞKA BİR ADRESTEN erişebilecek origin'ler.
+ *
+ * `next dev` varsayılan olarak yalnızca kendisinin bağlandığı adresten
+ * (localhost) gelen istekleri kabul eder; başka bir origin'den gelen
+ * GELİŞTİRME İSTEKLERİNİ (HMR bağlantısı, `_next` altındaki dev paketleri)
+ * engeller. Amaç, geliştirme sunucusuna yerel ağdan izinsiz erişimi kesmek.
+ *
+ * Bunun tüneller üzerindeki etkisi kafa karıştırıcı: sayfanın KENDİSİ açılıyor
+ * — sunucu HTML'i geliyor, ekran çiziliyor, her şey yolunda görünüyor. Ama
+ * istemci paketleri engellendiği için React hidrasyonu hiç tamamlanmıyor ve
+ * sayfa CANSIZ kalıyor: hiçbir düğme, hiçbir giriş alanı çalışmıyor. Aynı
+ * uygulama `localhost:3000` üzerinde sorunsuz çalıştığı için hata da uygulamada
+ * aranıyor.
+ *
+ * `*.trycloudflare.com` Cloudflare'in hızlı tünellerinin (`cloudflared tunnel
+ * --url ...`) verdiği rastgele alt alan adları. Kendi alan adınızla bir tünel
+ * ya da ngrok gibi başka bir araç kullanıyorsanız kodu değiştirmeden
+ * `DEV_ALLOWED_ORIGINS` ile ekleyin (virgülle ayrılmış).
+ *
+ * YALNIZCA GELİŞTİRMEDE geçerli: üretim derlemesinde bu ayarın hiçbir etkisi
+ * yok, dolayısıyla bir güvenlik gevşetmesi taşımıyor.
+ */
+function devOrigins(): string[] {
+  const extra = (process.env.DEV_ALLOWED_ORIGINS ?? "")
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter((origin) => origin.length > 0);
+
+  return ["*.trycloudflare.com", ...extra];
+}
+
 const nextConfig: NextConfig = {
+  allowedDevOrigins: devOrigins(),
+
   /**
    * Çerçeveleme politikası.
    *

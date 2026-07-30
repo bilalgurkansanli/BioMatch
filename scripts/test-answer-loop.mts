@@ -92,6 +92,7 @@ function freshState(): ConversationState {
 /** Cevabı çözülememiş bir tur — sayacı artıran durum. */
 const MISSED: Understanding = {
   intent: "shopping",
+  isForeignLanguage: false,
   categoryLabel: null,
   budgetMin: null,
   budgetMax: null,

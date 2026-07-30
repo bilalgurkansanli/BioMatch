@@ -19,6 +19,8 @@
     "test:answer": "tsx scripts/test-answer-loop.mts",
     "test:akfilter": "tsx scripts/test-akakce-filter.mts",
     "test:prefill": "tsx scripts/test-prefill.mts",
+    "test:llm": "tsx scripts/test-llm.mts",
+    "test:gemini": "tsx scripts/test-gemini-wire.mts",
     "quota:reset": "tsx scripts/reset-quota.mts",
     "scan:sources": "tsx scripts/scan-sources.mts",
     "setup:env": "node scripts/setup-env.mjs",

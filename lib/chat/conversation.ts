@@ -536,6 +536,30 @@ export function aboutMessage(tier: UserTier): {
   };
 }
 
+/**
+ * Türkçe dışında bir dilde yazılmış mesajlara verilen yanıt.
+ *
+ * YANIT DA TÜRKÇE ve bu bilinçli bir karar: asistan tek dilli. Karşılama
+ * cümlesini İngilizce yazmak, "aslında İngilizce de biliyorum" demek olurdu ve
+ * kullanıcı bir sonraki mesajını yine İngilizce yazardı — bu kez cevapsız
+ * kalarak. Sınırı ilk mesajda ve tek dilde koymak daha dürüst.
+ *
+ * Metin KISA ve suçlayıcı değil: kullanıcı bir kural çiğnemedi, yalnızca
+ * kapsamımızın dışında kaldı. Kategori örnekleri de gösteriliyor — Türkçe
+ * yazmayı deneyecek biri için en hızlı başlangıç onlar.
+ */
+export function foreignLanguageMessage(): {
+  content: string;
+  quickReplies: string[];
+} {
+  return {
+    content:
+      "Yalnızca Türkçe hizmet verebiliyorum. Aradığın ürünü Türkçe yazarsan " +
+      "sana yardımcı olabilirim.",
+    quickReplies: CATEGORY_EXAMPLES,
+  };
+}
+
 /** Konu dışı mesajlara verilen yanıt — rol sınırını nazikçe hatırlatır. */
 export function offTopicMessage(): { content: string; quickReplies: string[] } {
   return {
@@ -580,6 +604,44 @@ export function quotaExhaustedMessage(
   return {
     content:
       `Bugünlük arama hakkın doldu (günde ${limit} ürün araması).\n\n` +
+      `Yarın tekrar uğrayabilirsin.`,
+    quickReplies: [],
+  };
+}
+
+/**
+ * MESAJ hakkı bittiğinde gösterilen mesaj — arama hakkından AYRI.
+ *
+ * İkisinin farklı metinler taşıması şart, çünkü kullanıcıya söyledikleri
+ * farklı: arama hakkı bittiğinde "yeni bir ürün arayamazsın ama bu sohbete
+ * devam edebilirsin", mesaj hakkı bittiğinde ise sohbetin kendisi kapanıyor.
+ * Tek metin kullansaydık, mesaj duvarına çarpan kullanıcı yeni bir arama
+ * denemekle vakit kaybederdi.
+ *
+ * Bu sınır normal kullanımda GÖRÜLMEZ (bkz. lib/chat/tier.ts, `messages`);
+ * metin de buna göre yazıldı — suçlayıcı değil, olağan bir sınır bildirimi.
+ */
+export function messageQuotaExhaustedMessage(
+  tier: UserTier,
+  limit: number,
+): {
+  content: string;
+  quickReplies: string[];
+} {
+  if (tier === "guest") {
+    return {
+      content:
+        `Misafir olarak yazabileceğin mesaj hakkı doldu (${limit} mesaj).\n\n` +
+        `Google ile giriş yaparsan çok daha fazla mesaj yazabilir, günde ` +
+        `${TIER_LIMITS.member.searches} ürün araması yapabilir ve sohbetlerin ` +
+        `kaydedilir.`,
+      quickReplies: [],
+    };
+  }
+
+  return {
+    content:
+      `Bugünlük mesaj hakkın doldu (günde ${limit} mesaj).\n\n` +
       `Yarın tekrar uğrayabilirsin.`,
     quickReplies: [],
   };

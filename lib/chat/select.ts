@@ -1,8 +1,8 @@
-import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 
-import { cachedSystem, describeApiError } from "./llm-error";
-import { CHAT_MODEL, SELECT_TIMEOUT_MS, anthropicClient } from "./models";
+import { describeApiError } from "./llm-error";
+import { SELECT_TIMEOUT_MS } from "./models";
+import { callModel, isLlmConfigured } from "./provider";
 import { hasForeignLetters, sanitizeModelText } from "./safety";
 
 /**
@@ -37,8 +37,6 @@ import { hasForeignLetters, sanitizeModelText } from "./safety";
  * başarısız olursa skor sırası aynen kullanılır; sohbet kesintiye uğramaz.
  * ---------------------------------------------------------------------------
  */
-
-const MODEL = CHAT_MODEL;
 
 /**
  * Modele gönderilen en fazla aday sayısı.
@@ -274,7 +272,7 @@ export async function selectProducts(
     return fallback(candidates, input.max);
   }
 
-  if (!process.env.ANTHROPIC_API_KEY) {
+  if (!isLlmConfigured()) {
     return fallback(candidates, input.max);
   }
 
@@ -289,38 +287,37 @@ export async function selectProducts(
      * düşülüyor. Kullanıcı için "biraz daha az isabetli sıralama" ile
      * "hiç yanıt gelmedi" arasındaki fark bu satır.
      */
-    const client = anthropicClient(SELECT_TIMEOUT_MS);
-
-    const response = await client.messages.parse({
-      model: MODEL,
-      output_config: { format: zodOutputFormat(SelectionSchema) },
-      max_tokens: 2048,
-      system: cachedSystem(SELECTION_PROMPT),
-      messages: [
-        {
-          role: "user",
-          content: [
-            `Aranan ürün: ${sanitizeModelText(input.categoryLabel, 60)}`,
-            `Bütçe: ${renderBudget(input.budgetMin, input.budgetMax)}`,
-            "",
-            "Kullanıcının cevapları:",
-            preferences,
-            "",
-            input.min === input.max
-              ? `Kullanıcı TAM OLARAK ${input.min} ürün istedi. ${input.min} ürün seç.`
-              : `En az ${input.min}, en fazla ${input.max} ürün seç. ` +
-                `Sayıya kaliteye bakarak sen karar ver.`,
-            "",
-            "Aday ürünler:",
-            LIST_OPEN,
-            renderCandidates(candidates),
-            LIST_CLOSE,
-          ].join("\n"),
-        },
-      ],
+    const { parsed } = await callModel({
+      schema: SelectionSchema,
+      system: SELECTION_PROMPT,
+      user: [
+        `Aranan ürün: ${sanitizeModelText(input.categoryLabel, 60)}`,
+        `Bütçe: ${renderBudget(input.budgetMin, input.budgetMax)}`,
+        "",
+        "Kullanıcının cevapları:",
+        preferences,
+        "",
+        input.min === input.max
+          ? `Kullanıcı TAM OLARAK ${input.min} ürün istedi. ${input.min} ürün seç.`
+          : `En az ${input.min}, en fazla ${input.max} ürün seç. ` +
+            `Sayıya kaliteye bakarak sen karar ver.`,
+        "",
+        "Aday ürünler:",
+        LIST_OPEN,
+        renderCandidates(candidates),
+        LIST_CLOSE,
+      ].join("\n"),
+      maxTokens: 2048,
+      timeoutMs: SELECT_TIMEOUT_MS,
+      cacheSystem: true,
     });
 
-    const parsed = response.parsed_output;
+    /**
+     * `refused` BURADA OKUNMUYOR ve gerekmiyor: reddedilen bir seçim de boş
+     * seçimdir ve ikisinin karşılığı aynı — skor sırasına düşmek. `understand`
+     * ve `plan` tarafında fark önemliydi, çünkü orada reddin kullanıcıya
+     * söylenecek bir karşılığı var ("bu kategoride yardımcı olamam").
+     */
     if (!parsed || parsed.picks.length === 0) {
       return fallback(candidates, input.max);
     }
