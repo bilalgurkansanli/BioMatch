@@ -10,7 +10,7 @@ import type { SessionSummary } from "@/lib/chat/session-store";
  * ---------------------------------------------------------------------------
  * Geçmiş YALNIZCA giriş yapmış kullanıcıya aittir ve sunucudan `userId` ile
  * gelir — yani cihaza değil hesaba bağlıdır. Misafirin geçmişi yoktur (açılış
- * ekranındaki vaat bu, bkz. components/chat/WelcomeGate.tsx) ve girişsiz
+ * ekranındaki vaat bu, bkz. components/chat/LoginScreen.tsx) ve girişsiz
  * kullanıcı için hiç istek atılmaz.
  *
  * `localStorage` listesi neden hâlâ duruyor: kullanıcı giriş yapmadan ÖNCE bir

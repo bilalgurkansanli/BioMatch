@@ -31,10 +31,11 @@ export default function EmbedPage() {
    * kullanıcıya hangi siteye giriş yaptığını bilmeden tıklatmak olurdu.
    */
   /**
-   * Açılış ekranı da KAPALI, aynı sebeple: o ekranın işi misafirlikle giriş
-   * arasında seçtirmek, ama buradaki tek seçenek misafirlik. Seçeneği olmayan
-   * bir çatal göstermek, kullanıcıyı sohbetle arasına konmuş boş bir adımla
-   * karşılamak olurdu.
+   * Giriş ekranı da BURAYA UĞRAMIYOR: `/embed` kapının kapsamı dışında
+   * (bkz. middleware.ts). O ekranın işi misafirlikle giriş arasında seçtirmek,
+   * ama buradaki tek seçenek misafirlik — seçeneği olmayan bir çatal
+   * göstermek, kullanıcıyı sohbetle arasına konmuş boş bir adımla karşılamak
+   * olurdu.
    *
    * Gömülü kullanıcı misafir katmanındadır ve sınırları oradan alır
    * (bkz. lib/chat/tier.ts).
@@ -43,7 +44,7 @@ export default function EmbedPage() {
     <ChatContainer
       initialMessages={[WELCOME_MESSAGE]}
       user={null}
-      showGate={false}
+      showFeedback={false}
     />
   );
 }

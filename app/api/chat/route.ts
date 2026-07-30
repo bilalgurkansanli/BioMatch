@@ -8,8 +8,10 @@ import {
   categoryPrompt,
   cheaperThreshold,
   disallowedMessage,
+  foreignLanguageMessage,
   isResetRequest,
   aboutMessage,
+  messageQuotaExhaustedMessage,
   offTopicMessage,
   pendingQuestion,
   productFilters,
@@ -40,7 +42,7 @@ import {
 import { selectProducts } from "@/lib/chat/select";
 import { getChatStore } from "@/lib/chat/session-store";
 import { streamChatTurn } from "@/lib/chat/stream";
-import { ABOUT_GRANT, limitsFor } from "@/lib/chat/tier";
+import { ABOUT_GRANT, limitsFor, messageLimitsFor } from "@/lib/chat/tier";
 import { getCurrentUser, tierForUser } from "@/lib/supabase/server";
 import {
   isAboutAssistant,
@@ -565,6 +567,65 @@ export async function POST(request: Request): Promise<Response> {
       } satisfies ChatResponseBody;
     }
 
+    /**
+     * --- MESAJ KAPISI --------------------------------------------------------
+     *
+     * Arama kapısının KAPATAMADIĞI deliği kapatıyor. O kapı yalnızca iki uçta
+     * duruyor: aktif araması olmayan kullanıcı ve ürün listesini görmüş
+     * kullanıcı. Aradaki durum — planı kurulmuş ama henüz ürün görmemiş —
+     * bilerek açık bırakılmıştı ki kullanıcı sorularını cevaplayıp listesini
+     * alabilsin.
+     *
+     * Ölçüldü (2026-07-30): o aralıkta kullanıcı SINIRSIZ mesaj yazabiliyor.
+     * Tek hakkını harcamış bir misafir "DPI ne demek" sorusunu arka arkaya
+     * sordu, dördüne de cevap geldi, hiçbir sayaç kıpırdamadı. Her tur iki LLM
+     * çağrısı; yani arama kotası dolduktan sonra da maliyet üretmenin açık
+     * kapısıydı.
+     *
+     * SIRA ÖNEMLİ — bu kapı aramanınkinden SONRA:
+     * İki hakkı da bitmiş kullanıcı, "yeni arama yapamazsın ama giriş yaparsan
+     * yapabilirsin" mesajını görmeli; daha bilgilendirici ve çıkış yolu
+     * gösteren o. Mesaj duvarı yalnızca hâlâ arama hakkı olup mesaj yağdıran
+     * kullanıcıya çıkıyor — yani asıl hedefine.
+     *
+     * ÖNCE OKU, sonra harca: doğrudan harcasaydık kilitli kullanıcı her
+     * mesajında bir veritabanı yazması ürettirebilirdi (aynı gerekçe kimlik
+     * sorusu muafiyetinde de var). Okuma tarafında böyle bir kapı yok.
+     */
+    const messageQuotaId = quotaIdentity({
+      userId: user?.id ?? null,
+      clientKey: clientKey(request),
+      scope: "message",
+    });
+
+    const messageLimits = messageLimitsFor(tier);
+    const messageQuota = await readQuota(messageQuotaId, messageLimits);
+
+    if (isExhausted(messageQuota)) {
+      const { content, quickReplies } = messageQuotaExhaustedMessage(
+        tier,
+        messageQuota.limit,
+      );
+
+      return {
+        sessionId: state.id,
+        stage: stageFor(state),
+        message: assistantMessage(content, { quickReplies }),
+        quotaExhausted: true,
+        locked: true,
+      } satisfies ChatResponseBody;
+    }
+
+    /**
+     * Hak BURADA harcanır — turun sonunda değil.
+     *
+     * Sebep: harcamayı sona bırakmak, pahalı işi (LLM çağrıları, scraping)
+     * ÖNCE yapıp sayacı sonra artırmak demek. Tur ortasında düşen bir istek
+     * maliyeti çıkarır ama sayaca yansımaz; art arda gönderilen istekler de
+     * hepsi birden geçer. Sayaç, korumak istediği harcamanın önünde durmalı.
+     */
+    await consumeQuota(messageQuotaId, messageLimits);
+
     if (wasReset) {
       state = resetState(state);
     } else {
@@ -596,7 +657,22 @@ export async function POST(request: Request): Promise<Response> {
 
       // --- 5. Alışveriş dışı niyetler --------------------------------------
       // Durum DEĞİŞTİRİLMEZ: konu dışı bir mesaj sohbetin ilerleyişini bozmamalı.
-      if (understanding.intent === "about") {
+
+      /**
+       * DİL KAPISI — niyetten ÖNCE.
+       *
+       * Türkçe olmayan bir mesaj hiç işlenmez: kategori çıkarılmaz, plan
+       * kurulmaz, cevap kaydedilmez, kota harcanmaz. Sıranın en başta olması
+       * şart, çünkü mesajın niyeti geçerli olabilir ("wireless mouse under
+       * 1500 TL" bir alışveriş talebidir) ve intent dalına düşerse işlenir.
+       *
+       * Durum da değişmez: kullanıcı Türkçe yazmaya dönünce kaldığı yerden
+       * devam etsin, arada gelen yabancı mesaj akışı bozmasın.
+       */
+      if (understanding.isForeignLanguage) {
+        const { content, quickReplies } = foreignLanguageMessage();
+        reply = assistantMessage(content, { quickReplies });
+      } else if (understanding.intent === "about") {
         /**
          * Kimlik sorusu da durumu değiştirmez ama konu dışı DEĞİLDİR:
          * kullanıcı asistanın ne olduğunu sorduğunda cevabını alır.

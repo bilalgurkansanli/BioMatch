@@ -14,16 +14,13 @@ import {
 
 import type { AuthUser } from "./AuthButton";
 import { ChatSidebar } from "./ChatSidebar";
-import { useGuestMode } from "./useGuestMode";
 import { IS_AUTH_CONFIGURED, useGoogleSignIn } from "./useGoogleSignIn";
 import { useSessionHistory } from "./useSessionHistory";
 import { FeedbackDialog } from "./FeedbackDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { useSidebarCollapsed } from "./useSidebarCollapsed";
-import { WelcomeGate } from "./WelcomeGate";
 
 import { CinematicThemeSwitcher } from "@/components/ui/cinematic-theme-switcher";
-import { SIGNED_OUT_PARAM } from "@/lib/auth/signed-out";
 import { readChatStream } from "@/lib/chat/stream";
 import { TIER_LIMITS, type UserTier } from "@/lib/chat/tier";
 import { WELCOME_BODY, greetingName } from "@/lib/chat/welcome";
@@ -65,13 +62,17 @@ interface ChatContainerProps {
    */
   tier?: UserTier;
   /**
-   * Açılış ekranı (misafir / giriş çatalı) gösterilsin mi?
+   * Geri bildirim düğmesi gösterilsin mi?
    *
    * Gömülü sürümde KAPALI: `/embed` üçüncü taraf sitelerde iframe içinde
-   * çalışıyor ve orada giriş düğmesi göstermek, kullanıcıya hangi siteye
-   * giriş yaptığını bilmeden tıklatmak olurdu (bkz. app/embed/page.tsx).
+   * çalışıyor ve orada giriş yok — gönderilemeyecek bir düğme göstermek
+   * anlamsız olurdu (bkz. app/embed/page.tsx).
+   *
+   * Eskiden bu bayrak açılış ekranını da kapatıyordu. Artık gerekmiyor: giriş
+   * ekranı kendi rotasında ve kapıyı sunucu yönetiyor; `/embed` o kapının
+   * kapsamı dışında (bkz. middleware.ts).
    */
-  showGate?: boolean;
+  showFeedback?: boolean;
   className?: string;
 }
 
@@ -99,7 +100,7 @@ export function ChatContainer({
   initialSessionId = null,
   user,
   tier = "guest",
-  showGate = true,
+  showFeedback = true,
   className,
 }: ChatContainerProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
@@ -137,33 +138,7 @@ export function ChatContainer({
    * (bkz. types/chat.ts, `locked`).
    */
   const [isLocked, setLocked] = useState(false);
-  const {
-    isGuestAccepted,
-    accept: acceptGuest,
-    reset: resetGuest,
-  } = useGuestMode();
   const signInFromLock = useGoogleSignIn();
-
-  /**
-   * Çıkıştan sonra açılış ekranına dön.
-   *
-   * `/auth/signout` çıkışı yaptıktan sonra `?cikis=1` ile geri gönderiyor;
-   * eski "misafir olarak devam et" tercihini yalnızca tarayıcı silebilir
-   * (bkz. app/auth/signout/route.ts).
-   *
-   * Adres çubuğu da temizleniyor: parametre kalsaydı kullanıcı sayfayı
-   * yenilediğinde ya da bağlantıyı paylaştığında tercih tekrar silinir ve
-   * açılış ekranı sebepsiz yere geri gelirdi.
-   */
-  useEffect(() => {
-    const url = new URL(window.location.href);
-    if (url.searchParams.get(SIGNED_OUT_PARAM) !== "1") return;
-
-    resetGuest();
-
-    url.searchParams.delete(SIGNED_OUT_PARAM);
-    window.history.replaceState(null, "", url.pathname + url.search);
-  }, [resetGuest]);
 
   /**
    * Karakter sınırı katmandan geliyor. Burada okunması bir GÖSTERİM kolaylığı;
@@ -622,12 +597,6 @@ export function ChatContainer({
       : [];
 
   /**
-   * Açılış ekranı yalnızca giriş YAPMAMIŞ ve henüz seçim yapmamış kullanıcıya.
-   * Giriş yapılmışsa seçim zaten yapılmış demektir.
-   */
-  const showWelcomeGate = showGate && !user && !isGuestAccepted;
-
-  /**
    * HENÜZ KONUŞULMAMIŞ yeni bir sohbet mi?
    *
    * Öyleyse akış + alttaki giriş kutusu yerine ORTALANMIŞ açılış düzeni
@@ -646,10 +615,6 @@ export function ChatContainer({
 
   /** Başlıkta kullanılan hitap; giriş yoksa "Misafir". */
   const displayName = greetingName(user?.name);
-
-  if (showWelcomeGate) {
-    return <WelcomeGate onContinueAsGuest={acceptGuest} />;
-  }
 
   /**
    * Yazma alanı — kilit paneli, giriş kutusu ve sorumluluk notu.
@@ -751,11 +716,11 @@ export function ChatContainer({
       {/*
         Geri bildirim düğmesi — sağ altta sabit.
 
-        `showGate` ile birlikte kapanıyor: gömülü sürüm (`/embed`) üçüncü taraf
+        `showFeedback` ile birlikte kapanıyor: gömülü sürüm (`/embed`) üçüncü taraf
         sitelerde iframe içinde çalışıyor ve orada giriş yok, dolayısıyla
         gönderilemeyecek bir düğme göstermek anlamsız olurdu.
       */}
-      {showGate ? (
+      {showFeedback ? (
         <FeedbackDialog isSignedIn={user !== null} sessionId={sessionId} />
       ) : null}
 

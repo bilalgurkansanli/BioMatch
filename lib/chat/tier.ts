@@ -25,6 +25,21 @@ export interface TierLimits {
   /** Ürün araması hakkı — `window` hangi süreye ait olduğunu söyler. */
   searches: number;
   /**
+   * MESAJ hakkı — arama hakkından ayrı ve ondan çok daha yüksek.
+   *
+   * Neden ikinci bir sayaç gerekti: kota arama başına harcanıyor ve bu doğru
+   * (bir arama 4-5 turluk soru-cevap demek). Ama ölçüldü ki (2026-07-30) araya
+   * hiç yeni arama girmediği sürece kullanıcı SINIRSIZ mesaj yazabiliyordu:
+   * planı kurulmuş, henüz ürün görmemiş bir misafir "DPI ne demek" sorusunu
+   * arka arkaya sordu, dördüne de cevap geldi ve sayaç hiç kıpırdamadı. Her tur
+   * iki LLM çağrısı demek — yani arama kotası dolduktan sonra bile maliyet
+   * üretmenin açık kapısı.
+   *
+   * Bu sayaç o kapıyı kapatıyor. Sınır BOL: amaç kullanıcıyı kısıtlamak değil,
+   * kötüye kullanımın ÜST SINIRINI koymak. Normal bir sohbet buraya değmez.
+   */
+  messages: number;
+  /**
    * Hakkın penceresi.
    *
    *   "lifetime" — sayaç hiç sıfırlanmaz. Misafir için bu kasıtlı bir seçim:
@@ -71,8 +86,31 @@ export const TIER_LIMITS: Record<UserTier, TierLimits> = {
    * hiç koruma değil), giriş zorunluluğu ise ürüne bakmak isteyen herkesi
    * kapıda kaybettirirdi.
    */
-  guest: { searches: 1, window: "lifetime", maxMessageChars: 200 },
-  member: { searches: 3, window: "daily", maxMessageChars: 500 },
+  /**
+   * Misafirin mesaj hakkı da ÖMÜRLÜK — arama hakkıyla aynı pencere.
+   *
+   * 25 sayısı bir sohbetin gerçek uzunluğundan çıktı: tek bir arama, plan
+   * soruları (en fazla 4) + bütçe + birkaç bilgi sorusu + "başkalarını göster"
+   * turlarıyla en kötü ihtimalle 12-15 mesaj sürüyor. 25 bunun rahat iki katı,
+   * yani dürüst kullanıcı bu duvarı GÖRMEZ.
+   *
+   * Ömürlük olmasının bilinen bedeli arama hakkındakiyle aynı ve aynı gerekçeyle
+   * kabul edildi: paylaşılan bir IP'nin (CGNAT) arkasındaki herkes tek sayacı
+   * paylaşır. Günlük yapmak bu bedeli kaldırırdı ama misafire her gün yenilenen
+   * bir maliyet bütçesi vermek olurdu — oysa misafirin arama hakkı zaten
+   * yenilenmiyor.
+   */
+  guest: { searches: 1, messages: 25, window: "lifetime", maxMessageChars: 200 },
+
+  /**
+   * Üyenin günlük 3 aramasına karşılık 80 mesaj.
+   *
+   * Oran bilinçli olarak geniş: üç aramanın soru-cevabı ~45 mesaj eder, geri
+   * kalanı da fikir sorma ve liste iyileştirme payı. Sayı, günde 80 turdan
+   * fazlasını yalnızca otomatik bir istemcinin üretebileceği varsayımına
+   * dayanıyor.
+   */
+  member: { searches: 3, messages: 80, window: "daily", maxMessageChars: 500 },
 
   /**
    * Yönetici — projeyi işleten hesap.
@@ -87,10 +125,35 @@ export const TIER_LIMITS: Record<UserTier, TierLimits> = {
    */
   admin: {
     searches: Number.POSITIVE_INFINITY,
+    messages: Number.POSITIVE_INFINITY,
     window: "daily",
     maxMessageChars: 2000,
   },
 };
+
+/**
+ * Mesaj sayacı için `TierLimits` görünümü.
+ *
+ * `consumeQuota` sınırı `searches` alanından okuyor; ona mesaj sınırını o alanda
+ * vermek gerekiyor. Sayacın arama hakkıyla karışmamasını sağlayan şey alan adı
+ * değil, AD ALANI: kimlik `scope: "message"` ile üretiliyor (bkz.
+ * lib/chat/quota.ts, `quotaIdentity`) ve tamamen ayrı bir satıra yazıyor.
+ *
+ * Ayrı bir `consumeMessageQuota` yazmak yerine bu dönüşümün seçilme sebebi:
+ * sayacın atomikliği (`ON CONFLICT DO UPDATE`), pencere seçimi ve açık
+ * başarısızlık davranışı tek yerde kalsın. İkinci bir uygulama, ikinci bir
+ * yarış koşulu ihtimali demekti.
+ */
+export function messageLimitsFor(tier: UserTier): TierLimits {
+  const limits = TIER_LIMITS[tier];
+
+  return {
+    searches: limits.messages,
+    messages: limits.messages,
+    window: limits.window,
+    maxMessageChars: limits.maxMessageChars,
+  };
+}
 
 /**
  * Kimlik sorusu muafiyeti — "BioMatch nedir?" için tek seferlik hak.
@@ -108,6 +171,8 @@ export const TIER_LIMITS: Record<UserTier, TierLimits> = {
  */
 export const ABOUT_GRANT: TierLimits = {
   searches: 1,
+  /** Bu sayaç mesaj saymıyor; alan tip için dolduruldu. */
+  messages: 0,
   window: "lifetime",
   maxMessageChars: 0,
 };

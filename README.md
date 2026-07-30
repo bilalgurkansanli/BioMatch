@@ -17,7 +17,7 @@ gerçekten iyi ürün olduğuna göre 3–6 arasında değişir (bkz.
 | Stil        | Tailwind CSS v4 (CSS-first konfigürasyon)                   |
 | Veritabanı  | Supabase (Postgres) + Prisma ORM                            |
 | Kimlik      | Supabase Auth (Google ile giriş)                            |
-| Yapay Zeka  | Anthropic Claude API (`claude-haiku-4-5`)                   |
+| Yapay Zeka  | Claude (`claude-haiku-4-5`) — yedekte Google Gemini          |
 | Veri kaynağı| Akakçe (Firecrawl ile) — yedekte pazaryeri scraper'ları     |
 | Ölçüm       | Microsoft Clarity (yalnızca kullanıcı onay verirse)         |
 | İkonlar     | lucide-react                                                |
@@ -33,6 +33,7 @@ BioMatch/
 │   │   ├── cron/cleanup/     # Saklama politikası temizliği (Vercel Cron)
 │   │   └── sessions/         # Geçmiş listesi ve tek oturumun dökümü
 │   ├── auth/                 # Google giriş callback'i ve çıkış
+│   ├── login/                # Giriş ekranı: politika onayı + misafir/giriş
 │   ├── embed/                # Üçüncü taraf sitelere gömülen sohbet sayfası
 │   ├── globals.css           # Tailwind v4 tema token'ları
 │   ├── layout.tsx            # Root layout (Server Component)
@@ -42,7 +43,8 @@ BioMatch/
 │   ├── chat/
 │   │   ├── ChatContainer.tsx   # Client — tüm etkileşimli durum burada
 │   │   ├── ChatSidebar.tsx     # Client — önceki sohbetler
-│   │   ├── WelcomeGate.tsx     # Client — misafir / giriş çatalı
+│   │   ├── LoginScreen.tsx     # Client — /login: onay + misafir/giriş çatalı
+│   │   ├── PolicyDialog.tsx    # Sunum — politika metni penceresi
 │   │   ├── ChatInput.tsx       # Client — otomatik büyüyen textarea
 │   │   ├── use*.ts             # Giriş, misafir modu, geçmiş, montaj kancaları
 │   │   ├── AuthButton.tsx      # Sunum — giriş durumu
@@ -55,6 +57,10 @@ BioMatch/
 │   │   └── TypingIndicator.tsx # Sunum — bekleme göstergesi + aşama metni
 │   └── ui/                   # Paylaşılan atomik bileşenler
 ├── lib/
+│   ├── auth/
+│   │   └── gate.ts           # Giriş kapısı: onay ve ziyaret çerezleri
+│   ├── legal/
+│   │   └── policy.ts         # Gizlilik Politikası + Kullanım Şartları metni
 │   ├── chat/
 │   │   ├── answer.ts         # Kullanıcının sorusuna kısıtlı cevap
 │   │   ├── conversation.ts   # Durum makinesi + asistan metinleri
@@ -65,6 +71,7 @@ BioMatch/
 │   │   ├── safety.ts         # Metin temizleme, yasak kategori, enjeksiyon sınırı
 │   │   ├── select.ts         # Havuzdan son seçim ve gerekçeler
 │   │   ├── session-store.ts  # Prisma / bellek saklama
+│   │   ├── provider.ts       # Model sağlayıcısı: Claude / Gemini seçimi
 │   │   ├── stream.ts         # Yanıt akışı: yazan ve okuyan taraf
 │   │   ├── tier.ts           # Katman sınırları (misafir / üye)
 │   │   └── understand.ts     # NLU: Claude + kural tabanlı yedek
@@ -106,6 +113,59 @@ Sunucuyla sözleşme `types/chat.ts` içindedir:
 ```
 POST /api/chat   ChatRequestBody  ->  ChatStreamEvent akışı (NDJSON)
 ```
+
+### Giriş ekranı ve politika onayı — `/login`
+
+Giriş ekranının artık kendi adresi var. Eskiden `/` içinde koşullu çizilen bir
+bileşendi: adresi olmadığı için paylaşılamıyor, doğrudan açılamıyor ve tarayıcı
+geçmişine girmiyordu.
+
+Politikalar **ayrı sayfada değil**, giriş ekranında tıklanınca açılan bir
+pencerede okunuyor ([PolicyDialog](components/chat/PolicyDialog.tsx)). Onay bu
+ekranda alındığı için metnin de orada olması gerekiyor; başka bir sekmeye
+gönderilen metin pratikte okunmayan bir bağlantıdır.
+
+Hem giriş hem misafir yolu onaya bağlı — misafir de sohbet yazıyor ve o metin de
+aynı şekilde işleniyor.
+
+**Kapı iki AYRI olgu tutuyor** ([lib/auth/gate.ts](lib/auth/gate.ts)) ve
+karıştırılmamaları önemli:
+
+| Olgu | Ömür | Neden |
+| ---- | ---- | ----- |
+| Onay | Kalıcı (1 yıl, sürümlü) | Her ziyarette sormak, onayı bir tıklama alışkanlığına çevirir |
+| Ziyaret | Oturum çerezi | Giriş ekranı bir süs değil giriş çağrısı; her ziyarette görülmeli |
+
+Sonuç: ekran her ziyarette çıkar ama onay kutusu **işaretli** gelir. İşaretli
+gelme kararı SUNUCUDAN okunuyor ([app/login/page.tsx](app/login/page.tsx));
+istemcide okunsaydı kutu ilk karede boş çizilir, sonra kendiliğinden
+işaretlenirdi — kullanıcının vermediği bir onayın gözünün önünde belirmesi.
+
+`localStorage` yerine **çerez** kullanılıyor: yönlendirmeyi artık sunucu yapıyor
+ve `localStorage`'ı göremez. Göremediği için önce sohbeti çizer, sonra giriş
+ekranı üstüne kapanırdı.
+
+**Kapının kapsamı dar ve KAPSAMAYLA kuruldu:** yalnızca `/` ve `/c/{id}`.
+"Şunlar hariç her şey" demek, yarın eklenecek bir rotanın sessizce kapının
+arkasında kalması demekti. Dışarıda kalanlar: `/login` (kapının kendisi),
+`/embed` (iframe içinde giriş göstermek yanlış olurdu), `/s/{token}`
+(bağlantıyı alan kişiden, ona ait olmayan bir veri için onay istenemez), `/api`,
+`/auth`, `/demo`.
+
+> **Ağ arızasında kapı açılır** — ama "oturum yok" arıza değildir. Bu ayrım ilk
+> yazılışta atlandı ve kapıyı TAMAMEN etkisiz kıldı (yakalandı 2026-07-30,
+> doğrulama sırasında): `getUser()` anonim ziyaretçide de hata döndürüyor
+> (`AuthSessionMissingError`), "hata varsa geçir" kuralı da herkesi geçiriyordu.
+> Artık yalnızca `AuthRetryableFetchError` arıza sayılıyor.
+
+Metin sürümlü (`POLICY_VERSION`): esaslı bir değişiklikte artırılır ve onay
+yeniden istenir. Sayılar (saklama süresi, kota) metne elle yazılmıyor, koddan
+okunuyor — yoksa kota değiştiğinde politika sessizce yanlışa dönerdi.
+
+**Onay hesaba değil tarayıcıya bağlı.** Aynı kullanıcı yeni bir cihazdan girerse
+onayı tekrar verir. Kabul edilen bir sınır: onay kaydını hesapla ilişkilendirmek
+bir veritabanı tablosu ve giriş öncesi kimlik gerektirirdi — oysa onay tam olarak
+girişten ÖNCE alınıyor.
 
 ### Yanıt akış hâlinde gelir
 
@@ -653,6 +713,66 @@ Trendyol bu yüzden devre dışı. Meşru yol resmî API / affiliate programlar�
 > geliştirme ve öğrenme amaçlıdır; ticari kullanımda resmî API'lere geçilmelidir.
 
 `ENABLE_SCRAPING="false"` ile tamamen kapatılıp mock kataloğa düşülebilir.
+
+## Model Sağlayıcısı — Claude ya da Gemini
+
+Sohbetin dört LLM çağrısı (anlama, plan, cevap, seçim) sağlayıcıyı **bilmiyor**.
+Hepsi `callModel` çağırıyor; hangi tarafa gideceğine
+[lib/chat/provider.ts](lib/chat/provider.ts) karar veriyor.
+
+**Geçiş tek hareket:** trafik büyüyüp Claude maliyeti ağırlaşırsa `.env.local`
+içine `GEMINI_API_KEY` yazılır. Ne çağrı yerleri, ne şemalar, ne yedek yollar
+değişir.
+
+| Koşul | Sağlayıcı |
+| ----- | --------- |
+| `LLM_PROVIDER` tanımlı | O |
+| yoksa `GEMINI_API_KEY` var | `gemini` |
+| yoksa `ANTHROPIC_API_KEY` var | `anthropic` |
+| hiçbiri yok | Yok — her katman kural tabanlı yedeğine düşer |
+
+Gemini anahtarının Claude'un **önüne** geçmesi bilinçli: anahtarı yazan kişi
+"girdim ama hâlâ eski sağlayıcıdan gidiyor" sürprizini yaşamamalı. Etkin
+sağlayıcı ilk çağrıda loga yazılır (`[llm] Sağlayıcı: …`).
+
+Çağrı yerlerindeki `process.env.ANTHROPIC_API_KEY` kontrolleri `isLlmConfigured()`
+ile değiştirildi. Kalsalardı Gemini'ye geçildiği anda hepsi birden "anahtar yok"
+deyip sistemi kural tabanlı yedeğe düşürürdü — "hiçbir şey değişmez" sözünü bozan
+tam olarak bu olurdu.
+
+**Gemini için SDK eklenmedi**, düz `fetch` kullanılıyor. Sebep: bu yol yalnızca
+ihtiyaç duyulursa açılacak bir yedek ve hiç kullanılmayabilecek bir sağlayıcı
+için paket bağımlılığı, her kuruluma kalıcı yük bindirmek olurdu. Bedeli: şema
+dönüşümünü kendimiz yapıyoruz.
+
+**Şema dönüşümü** (`toGeminiSchema`) zod çıktısını Gemini'nin kabul ettiği dar
+alt kümeye budar. İki dönüşüm zorunlu:
+
+- `$schema`, `additionalProperties` → atılır (Gemini bunları yok saymıyor,
+  isteği **400** ile reddediyor)
+- `anyOf: [X, {type:"null"}]` → `{...X, nullable: true}` — şemalarımızda bol
+  `.nullable()` var ve Gemini `anyOf` içinde `"null"` tipini tanımıyor
+
+Model adı `GEMINI_MODEL` ile ezilebilir. Sağlayıcıların model adları sık
+değişiyor; koda gömülü tek bir ad, aylar sonra anahtarı girip "çalışmıyor" diyen
+biri için teşhis edilmesi zor bir 404 demek olurdu.
+
+Anahtar maskeleme iki kalıbı da tanıyor (`sk-ant-…` ve `AIza…`). Yalnızca biri
+olsaydı, sağlayıcı değiştiği gün [llm-error.ts](lib/chat/llm-error.ts)'in verdiği
+güvence sessizce ortadan kalkardı.
+
+### İki doğrulama komutu
+
+| Komut | Ne yapar | Kredi |
+| ----- | -------- | ----- |
+| `npm run test:gemini` | Yerel sahte uç nokta kurar, dört çağrıyı Gemini yolundan geçirir; istek şeklini ve şemayı denetler | Yok |
+| `npm run test:llm` | Dört çağrıyı **gerçek** sağlayıcıya karşı koşar | Harcar |
+
+İlki, Gemini yolu anahtar olmadan yazıldığı için var: "yazdım" ile "çalışıyor"
+arasındaki farkı kapatıyor. Doğruladığı şeyler istek şekli (sistem talimatı,
+`responseMimeType`, düşünmenin kapatılması, anahtarın başlıkta gitmesi), şema
+dönüşümü ve yanıt ayrıştırma. **Doğrulamadığı şey**, Google'ın bu şemayı
+gerçekten kabul ettiği — onu ancak gerçek anahtarla `test:llm` söyler.
 
 ## Tavsiye Motoru (F/P)
 
