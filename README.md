@@ -465,7 +465,10 @@ Hedef sitenin herhangi bir yerine tek satır:
 ```
 
 Seçenekler: `data-label` (düğme metni), `data-position="left"`,
-`data-open="true"`. Çalışan örnek: `/embed-demo.html`.
+`data-open="true"`. Çalışan örnek: `/embed-demo.html` — **yalnızca geliştirmede
+açık**, üretimde 404 döner (bkz. [middleware.ts](middleware.ts),
+`isDevOnlyPath`). Aynı kural `/demo/*` vitrin sayfaları için de geçerli: ikisi
+de ürünün parçası değil, bir şeyi tek başına görebilmek için var.
 
 Sohbet, BioMatch'in kendi origin'indeki `/embed` sayfasını bir iframe içinde
 açar. Hedef site iframe'in içeriğini okuyamaz, BioMatch de hedef sayfayı
@@ -561,6 +564,61 @@ Her iki durumda da ardından sırayla:
    ```
 
    Uygulama <http://localhost:3000> adresinde çalışır.
+
+## Üretime Çıkış
+
+### Ortam değişkenleri
+
+Barındırma ortamında (Vercel > Settings > Environment Variables) **tek tek**
+doğrulanması gerekenler. `.env.local` yalnızca yerel makineyi bağlar; oraya
+yazılan hiçbir şey üretime gitmez.
+
+| Değişken | Yoksa ne olur |
+| -------- | ------------- |
+| `DATABASE_URL` | Oturumlar **belleğe** düşer, örnekler arasında paylaşılmaz ve kota hiç uygulanmaz. Sadece bir uyarı loglanır — sessiz veri kaybı. |
+| `DIRECT_URL` | Uygulama çalışır; yalnızca Prisma CLI (`db push`, `migrate`) kırılır. |
+| `NEXT_PUBLIC_SUPABASE_URL` / `..._ANON_KEY` | Giriş tamamen kapanır, herkes misafir katmanında kalır. |
+| `ANTHROPIC_API_KEY` (ya da `GEMINI_API_KEY`) | Sohbet çalışmaya devam eder ama **körelir**: her katman kural tabanlı yedeğine düşer. |
+| `FIRECRAWL_API_KEY` | Akakçe okunamaz; pazaryeri yedeklerine, oradan da mock kataloğa düşülür. |
+| `CRON_SECRET` | Temizlik rotası 503 döner ve **hiç çalışmaz** — eski sohbetler silinmez, Supabase projesi 7 gün sonra duraklatılabilir. |
+| `QUOTA_SALT` | Kota çalışır ama kimlik özetleri kaba kuvvetle çözülebilir (IPv4 uzayı küçük). |
+| `ADMIN_EMAILS` | Yönetici katmanı kimseye açılmaz. Açık başarısızlık; sessiz bir yetki yok. |
+| `NEXT_PUBLIC_SITE_URL` | Paylaşım bağlantıları, `robots.txt`, `sitemap.xml` ve meta veri tabanı **tahmine** düşer (Vercel üretim alan adı, o da yoksa `localhost`). |
+
+`SUPABASE_SERVICE_ROLE_KEY` **tanımlanmamalı**: kodun hiçbir yeri onu okumuyor
+ve RLS'i tamamen baypas eden bir anahtarın kullanılmadığı yerde durması sadece
+sızma yüzeyi. Daha önce tanımlandıysa barındırma ortamından da silin.
+
+### Arama motorları
+
+`robots.txt` ([app/robots.ts](app/robots.ts)) ve `sitemap.xml`
+([app/sitemap.ts](app/sitemap.ts)) üretiliyor. Dizine açık tek adres **ana
+sayfa**; `/c/`, `/s/`, `/embed`, `/login`, `/api/` ve `/demo/` kapalı.
+
+İki savunma birlikte çalışıyor ve ikisi de tek başına eksik: `Disallow` isteğin
+kendisini durduruyor ama yalnızca kurallara uyan tarayıcıyı bağlıyor; sayfaların
+`robots` meta etiketi ise doğrudan bağlantı verilen bir sayfayı dizinden uzak
+tutuyor. Paylaşılan sohbetlerin dizine girmemesi
+[gizlilik politikasında kullanıcıya taahhüt edilmiş](lib/legal/policy.ts) bir
+davranış.
+
+### Hata ekranları
+
+`app/not-found.tsx` (404), `app/error.tsx` (sayfa çizimi) ve
+`app/global-error.tsx` (kök düzenin kendisi) var. Üçü de Türkçe ve temaya uyumlu;
+sonuncusu kök düzenin yerine geçtiği için `<html>`/`<body>` etiketlerini kendisi
+kuruyor ve satır içi stil kullanıyor — Tailwind jetonları o noktada yüklenmemiş
+oluyor.
+
+Kullanıcıya `error.message` **gösterilmiyor**; yalnızca sunucu logundaki kaydı
+bulmaya yarayan `digest` imzası yazılıyor.
+
+### Yalnızca geliştirmeye açık adresler
+
+`/demo/*` ve `/embed-demo.html` üretimde 404 döner
+([middleware.ts](middleware.ts), `isDevOnlyPath`). Karar sayfaların içinde değil
+middleware'de: `public/embed-demo.html` bir sayfa değil statik bir dosya, içine
+kod konamıyor ve kuralın ikiye bölünmesi gerekirdi.
 
 ## Yol Haritası
 

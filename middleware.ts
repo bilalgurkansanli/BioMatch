@@ -7,7 +7,11 @@ import { GUEST_COOKIE, POLICY_COOKIE, canEnter } from "@/lib/auth/gate";
  * ---------------------------------------------------------------------------
  * Oturum tazeleme ve giriş kapısı
  * ---------------------------------------------------------------------------
- * İki iş yapıyor:
+ * Üç iş yapıyor:
+ *
+ * 0. GELİŞTİRME ADRESLERİNİ ÜRETİMDE KAPATMA. Bileşen vitrinleri ve gömme
+ *    örneği yalnızca geliştirmede açık (bkz. `isDevOnlyPath`). En başta
+ *    duruyor: kapatılmış bir adres için oturum tazelemenin karşılığı yok.
  *
  * 1. OTURUM TAZELEME. Supabase erişim jetonu kısa ömürlüdür; her istekte
  *    yenilenip çerezi yanıta yazılıyor — Server Component'ler çerez yazamadığı
@@ -69,7 +73,48 @@ function isGatedPath(pathname: string): boolean {
   return pathname === "/" || pathname.startsWith("/c/");
 }
 
+/**
+ * ---------------------------------------------------------------------------
+ * YALNIZCA GELİŞTİRME ADRESLERİ
+ * ---------------------------------------------------------------------------
+ * Bileşen vitrinleri (`/demo/*`) ve gömme örneği (`/embed-demo.html`) ürünün
+ * parçası değil; ikisi de bir şeyi tek başına görebilmek için var. Üretimde
+ * erişilebilir kalmaları iki şey demekti: ziyaretçiye ürünün parçası olmayan
+ * sayfalar ve arama motorlarına gereksiz yüzey.
+ *
+ * KARAR BURADA, sayfaların içinde DEĞİL. Üç sayfaya ayrı ayrı `notFound()`
+ * koymak da işe yarardı ama `public/embed-demo.html` bir sayfa değil, statik
+ * bir dosya: içine kod konamıyor. Kuralı ikiye bölmek yerine, ikisini birden
+ * karşılayan tek yere konuldu — dördüncü bir vitrin eklendiğinde de kuralı
+ * ayrıca hatırlamak gerekmiyor.
+ *
+ * SİLİNMİYORLAR: geliştirmede hâlâ açıklar ve işlerini görüyorlar.
+ */
+function isDevOnlyPath(pathname: string): boolean {
+  return pathname === "/demo" ||
+    pathname.startsWith("/demo/") ||
+    pathname === "/embed-demo.html";
+}
+
 export async function middleware(request: NextRequest) {
+  const { pathname } = request.nextUrl;
+
+  /**
+   * EN BAŞTA — oturum tazelemeden de önce.
+   *
+   * Kapatılmış bir adres için Supabase'e gidip jeton tazelemenin karşılığı yok;
+   * üstelik bu yol hiç kimlik gerektirmiyor.
+   *
+   * 404 nasıl üretiliyor: rotası OLMAYAN bir yola yeniden yazılıyor. Yönlendirme
+   * (redirect) değil — o, adresin var olduğunu ama taşındığını söylerdi. Doğrudan
+   * boş bir 404 gövdesi döndürmek de olurdu ama kullanıcı ham bir hata yerine
+   * uygulamanın kendi "bulunamadı" ekranını görsün (bkz. app/not-found.tsx);
+   * eşleşmeyen yolu Next tam olarak o ekranla ve gerçek 404 koduyla karşılıyor.
+   */
+  if (process.env.NODE_ENV === "production" && isDevOnlyPath(pathname)) {
+    return NextResponse.rewrite(new URL("/bulunamadi", request.url));
+  }
+
   let response = NextResponse.next({ request });
 
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -120,8 +165,6 @@ export async function middleware(request: NextRequest) {
     guest: request.cookies.get(GUEST_COOKIE)?.value,
   });
 
-  const { pathname } = request.nextUrl;
-
   if (isGatedPath(pathname) && !entered) {
     return redirectTo("/login", request, response);
   }
@@ -164,8 +207,14 @@ export const config = {
   /**
    * Statik varlıklar ve görsel optimizasyonu dışarıda: her PNG için oturum
    * tazelemek gereksiz gecikme ve gereksiz Supabase isteği demek.
+   *
+   * `robots.txt` ve `sitemap.xml` de dışarıda ve aynı gerekçeyle: ikisini de
+   * isteyen taraf bir arama motoru tarayıcısı, yani hiçbir zaman oturumu olmayan
+   * bir istemci. Listeye alınmasalardı her tarama isteği bir Supabase turu
+   * harcardı. `embed-demo.html` LİSTEDE DEĞİL — o, üretimde kapatılması için tam
+   * da buradan geçmek zorunda (bkz. `isDevOnlyPath`).
    */
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+    "/((?!_next/static|_next/image|favicon.ico|robots\\.txt|sitemap\\.xml|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
   ],
 };

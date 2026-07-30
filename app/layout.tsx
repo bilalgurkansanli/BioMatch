@@ -6,6 +6,7 @@ import "./globals.css";
 
 import { Analytics } from "@/components/analytics/Analytics";
 import { CookieBanner } from "@/components/analytics/CookieBanner";
+import { siteUrl } from "@/lib/site";
 import { THEME_COLORS, THEME_INIT_SCRIPT } from "@/lib/theme";
 
 /**
@@ -25,6 +26,16 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
+  /**
+   * Meta verideki göreli adreslerin (kanonik adres, paylaşım görselleri)
+   * çözüleceği taban. Tanımlı olmadığında Next bunları `localhost`'a çözüyor
+   * ve hata VERMİYOR — yanlış adres sessizce üretime çıkıyor.
+   *
+   * Kaynak `robots.txt` ve `sitemap.xml` ile AYNI (bkz. lib/site.ts): üçünün
+   * farklı alan adı söylemesi, arama motoruna aynı siteyi üç ayrı site gibi
+   * göstermenin en kolay yolu olurdu.
+   */
+  metadataBase: new URL(siteUrl()),
   title: {
     default: "BioMatch — Yapay Zeka Destekli Alışveriş Asistanı",
     template: "%s | BioMatch",
