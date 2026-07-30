@@ -39,10 +39,16 @@ import { TIER_LIMITS } from "@/lib/chat/tier";
  * kimliği, başvuru usulü, gerekiyorsa VERBİS kaydı) bir hukukçu tarafından
  * doğrulanmalı.
  *
- * EKSİK OLDUĞU BİLİNEN TEK ŞEY: başvuru adresi. KVKK md. 11 veri sahibine
- * erişme/silme hakkı veriyor ve bu hakkın kullanılacağı bir adres yazılmadı —
- * çünkü uydurulacak bir şey değil. Adres belirlendiğinde `CONTACT` doldurulmalı
- * ve "Haklarınız" bölümü onu göstermeye başlayacak.
+ * BAŞVURU ADRESİ ARTIK VAR (`CONTACT`, 2026-07-30): KVKK md. 11 veri sahibine
+ * erişme/silme hakkı veriyor ve o hakkın kullanılacağı adres yazılmamıştı.
+ * Geriye kalan eksik biçimsel: veri sorumlusunun kimliği (gerçek kişi mi tüzel
+ * kişi mi), başvuru usulünün resmî tarifi ve gerekiyorsa VERBİS kaydı.
+ *
+ * `POLICY_VERSION` bu ekleme için ARTIRILMADI ve bu bilinçli: sürüm, metnin
+ * ESASI değiştiğinde artırılıyor (bkz. lib/auth/gate.ts — artırmak, onayı
+ * vermiş herkesten onayı yeniden ister). Kullanıcıya bir hak vermek onun
+ * aleyhine bir değişiklik değil; daha önce onay verenleri, lehlerine eklenen
+ * bir satır yüzünden yeniden kapıya göndermenin karşılığı yok.
  * ---------------------------------------------------------------------------
  */
 
@@ -58,9 +64,15 @@ export const POLICY_VERSION = "1";
 /**
  * Başvuru adresi. BOŞ olduğu sürece "Haklarınız" bölümünde adres gösterilmez.
  *
- * Boş bırakmak eksik; uydurmak yanlış. İkisi arasında eksik olan seçildi.
+ * Boş bırakmak eksik; uydurmak yanlış. İkisi arasında eksik olan seçilmişti;
+ * adres belirlendi (2026-07-30) ve "Haklarınız" bölümü artık onu gösteriyor.
+ *
+ * KODA GÖMÜLÜ, ortam değişkeninde değil: bu bir sır değil, politikanın
+ * METNİNİN parçası. Ortama taşınsaydı, değişkeni tanımlamayı unutan bir dağıtım
+ * KVKK md. 11 başvuru adresi olmayan bir politika yayınlar ve bunu kimse fark
+ * etmezdi — metnin eksildiğini gösteren tek şey, olmayan bir satır olurdu.
  */
-export const CONTACT = "";
+export const CONTACT = "bilalsanli129@gmail.com";
 
 export interface PolicySection {
   title: string;

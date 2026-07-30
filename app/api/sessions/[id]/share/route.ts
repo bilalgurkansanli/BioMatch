@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { getChatStore } from "@/lib/chat/session-store";
+import { siteOrigin } from "@/lib/site";
 
 /**
  * ---------------------------------------------------------------------------
@@ -27,16 +28,14 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /**
  * Paylaşılan bağlantının mutlak adresi.
  *
- * `NEXT_PUBLIC_SITE_URL` tanımlıysa o kullanılır; değilse isteğin kendi
- * kaynağına düşülür. İkinci yol vekil arkasında yanlış olabilir, o yüzden
- * üretimde değişken tanımlanmalı — ama tanımlı değil diye özelliği tamamen
- * kapatmak, çalışabilecek bir şeyi çalıştırmamak olurdu.
+ * Taban adresin nereden geldiği tek yerde (bkz. lib/site.ts): yapılandırma
+ * varsa o, yoksa isteğin kendi kaynağı. İkinci yol vekil arkasında yanlış
+ * olabilir, o yüzden üretimde `NEXT_PUBLIC_SITE_URL` tanımlanmalı — ama tanımlı
+ * değil diye özelliği tamamen kapatmak, çalışabilecek bir şeyi çalıştırmamak
+ * olurdu.
  */
 function shareUrl(request: Request, token: string): string {
-  const configured = process.env.NEXT_PUBLIC_SITE_URL?.trim();
-  const origin = configured || new URL(request.url).origin;
-
-  return `${origin.replace(/\/$/, "")}/s/${token}`;
+  return `${siteOrigin(request)}/s/${token}`;
 }
 
 export async function POST(
