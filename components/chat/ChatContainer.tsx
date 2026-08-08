@@ -757,8 +757,33 @@ export function ChatContainer({
         `h-14` kenar çubuğunun başlık yüksekliğiyle AYNI — ikisi farklı olsaydı
         logo ile sohbet başlığı aynı hizada durmaz, arayüz eğri görünürdü.
       */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface/80 px-3 backdrop-blur-sm sm:px-4">
-        <div className="flex min-w-0 items-center gap-2">
+      {/*
+        ÜÇ SÜTUN: sol | orta | sağ. Ortadaki bağlantının başlığın TAM ORTASINDA
+        durması için kenar sütunların ikisi de `flex-1` — eşit büyüyorlar, yani
+        aralarında kalan öğe gerçek merkeze oturuyor. Sütunlar eşit olmasaydı
+        (soldaki aşama göstergesi, sağdaki iki düğme + tema anahtarı) bağlantı
+        gözle görülür biçimde yana kayardı.
+
+        MUTLAK KONUM (`absolute left-1/2`) ÖNCE DENENDİ VE GERİ ALINDI. Ortalama
+        doğruydu ama akıştan çıktığı için kimseyi itemiyordu: 1024 pikselde
+        32 piksellik ikon bile sağdaki "Geçici sohbet" düğmesinin üstüne
+        biniyordu (ölçüldü: −37 piksel). Sebep, hesabın EKRAN değil BAŞLIK
+        genişliğine bağlı olması — kenar çubuğu (288px) başlıktan düşüyor ve
+        orta ile kenarlar birbirine yaklaşıyor. Flex'te böyle bir durum
+        yapısal olarak oluşamaz: sütunlar birbirini iter, üst üste binmez.
+      */}
+      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border bg-surface/80 px-3 backdrop-blur-sm sm:px-4">
+        {/*
+          `lg:ml-20` SÜTUNUN KENDİSİNDE, içindeki aşama göstergesinde değil —
+          ve bu fark ölçülebilir. Sağ sütunda `lg:mr-20` var; o boşluk kaptan
+          düşüldüğü için iki `flex-1` sütun eşit paylaşsa bile ORTA sütun sola
+          kayıyordu (ölçüldü: −40 piksel, yani boşluğun tam yarısı). Aynı payı
+          sola da vermek dengeyi kuruyor.
+
+          Gösterge görsel olarak AYNI yerde kalıyor: içeriden alınan 80 piksel
+          dışarıdan geri veriliyor.
+        */}
+        <div className="flex min-w-0 flex-1 items-center gap-2 lg:ml-20">
           {/* Yalnızca mobilde: çekmeceyi açar. */}
           <button
             type="button"
@@ -778,19 +803,55 @@ export function ChatContainer({
           </span>
 
           {/*
-            Aşama göstergesi sol kenara YASLANMIYOR — sağ gruptaki `lg:mr-20`
-            ile aynı miktarda içeri çekiliyor. Başlık böylece iki uçtan eşit
-            payla duruyor; biri kenara yapışık, diğeri içeride kalsaydı şerit
-            eğri görünürdü.
-
-            Eşik yine `lg:`: 768'de kenar çubuğu düşüldükten sonra başlığa 480
-            piksel kalıyor ve gösterge (224) + sağdaki düğmeler o genişlikte
-            zaten sınırda — oraya 80 piksel daha eklemek taşırırdı.
+            İçeri çekme artık SÜTUNDA (yukarıdaki `lg:ml-20`), burada değil.
+            Gerekçe orada yazılı: boşluk buradayken sütun genişliklerine
+            girmiyor ve ortadaki bağlantıyı sola kaydırıyordu.
           */}
-          <div className="hidden md:block lg:ml-20">
+          <div className="hidden md:block">
             <StageProgress current={stage} />
           </div>
         </div>
+
+        {/*
+          DİĞER PROJELER — başlığın ORTA sütunu.
+
+          `<a>`, `<button>` DEĞİL. Gidilecek bir adres varsa doğru etiket budur:
+          tarayıcının orta tık / yeni sekmede aç / adresi kopyala davranışları
+          hazır gelir ve ekran okuyucu bunu "bağlantı" diye okur.
+
+          YENİ SEKMEDE açılıyor. Aynı sekmede gitseydi, sohbetin ortasındaki
+          kullanıcı yazdığı her şeyi bırakıp çıkardı. `rel="noopener noreferrer"`
+          ŞART: `noopener` olmadan açılan sayfa `window.opener` üzerinden bu
+          sekmeyi başka bir adrese yönlendirebiliyor (sekme ele geçirme).
+
+          `shrink-0`: dar başlıkta bağlantı ezilip metni sarmasın. Sıkışma
+          kenar sütunlarda oluyor — orada `min-w-0` var ve aşama göstergesi
+          zaten `md:` altında gizli.
+
+          METİN EŞİĞİ `xl:` — ölçümle bulundu. Ortadaki sütun, kenarlardan artan
+          yerin tamamını kaplayabiliyor; 197 piksellik tam metin daha dar
+          başlıklarda kenar sütunları sıkıştırıp aşama göstergesini kırpıyordu.
+          Hesap EKRAN değil BAŞLIK genişliğine bağlı: kenar çubuğu 288 piksel
+          alıyor, yani 1024'lük ekranda başlığa 736 piksel kalıyor. `xl:`
+          eşiğinde (1280 ekran → 992 başlık) üçü de rahat sığıyor; altında
+          32 piksellik ikon kalıyor ve `title` ile `aria-label` ne olduğunu
+          söylüyor.
+        */}
+        {showProjectsLink ? (
+          <a
+            href={PROJECTS_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Diğer projelerim için tıklayın."
+            aria-label="Diğer projelerim için tıklayın."
+            className="flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium text-muted transition-colors hover:bg-surface-muted hover:text-foreground"
+          >
+            <ExternalLink className="size-4 shrink-0" aria-hidden />
+            <span className="hidden xl:inline">
+              Diğer projelerim için tıklayın.
+            </span>
+          </a>
+        ) : null}
 
         {/*
           Eylem grubu sağ kenara YASLANMIYOR — geniş ekranda içeri çekiliyor.
@@ -800,46 +861,7 @@ export function ChatContainer({
           `md:` değil `lg:`: 768'de kenar çubuğu (288px) düşüldükten sonra
           başlığa 480 piksel kalıyor ve o genişlikte bu boşluklar sığmıyor.
         */}
-        <div className="flex shrink-0 items-center gap-1 lg:mr-20">
-          {/*
-            DİĞER PROJELER — siteden ÇIKAN tek bağlantı.
-
-            `<a>`, `<button>` DEĞİL. Gidilecek bir adres varsa doğru etiket
-            budur: tarayıcının orta tık / yeni sekmede aç / adresi kopyala
-            davranışları hazır gelir ve ekran okuyucu bunu "bağlantı" diye
-            okur. Bir `onClick` + `router.push` aynı görüntüyü verir ama
-            bunların hepsini elle yeniden yazmak gerekirdi.
-
-            YENİ SEKMEDE açılıyor. Aynı sekmede gitseydi, sohbetin ortasındaki
-            kullanıcı yazdığı her şeyi bırakıp çıkardı; sohbet sunucuda duruyor
-            ama geri dönmek yine de bir "geri" tuşu ve bir yeniden yükleme
-            demek. Bir portföy bağlantısı, kullanıcının asıl işini kesmemeli.
-
-            `rel="noopener noreferrer"` ŞART: `noopener` olmadan açılan sayfa
-            `window.opener` üzerinden bu sekmeyi başka bir adrese
-            yönlendirebiliyor (sekme ele geçirme).
-
-            Metin `sm:` altında GİZLİ, ikon kalıyor. Tam cümle 56 piksellik
-            şeritte dar ekranda "Geçici sohbet"i ve tema anahtarını ezerdi;
-            aynı çözüm zaten komşu düğmede de uygulanıyor. İkonun tek başına
-            ne olduğunu `title` ve `aria-label` söylüyor.
-          */}
-          {showProjectsLink ? (
-            <a
-              href={PROJECTS_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              title="Diğer projelerim için tıklayın."
-              aria-label="Diğer projelerim için tıklayın."
-              className="flex items-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium text-muted transition-colors hover:bg-surface-muted hover:text-foreground"
-            >
-              <ExternalLink className="size-4 shrink-0" aria-hidden />
-              <span className="hidden sm:inline">
-                Diğer projelerim için tıklayın.
-              </span>
-            </a>
-          ) : null}
-
+        <div className="flex flex-1 items-center justify-end gap-1 lg:mr-20">
           {/*
             GEÇİCİ SOHBET.
 
