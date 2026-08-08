@@ -57,11 +57,97 @@ export const metadata: Metadata = {
     "en ucuz fiyat",
     "ürün önerisi",
   ],
+
+  /**
+   * KANONİK ADRES.
+   *
+   * Aynı içerik birden fazla adresten açılabiliyor: alan adının `www`'lu ve
+   * `www`'suz hâli, Vercel'in dağıtım başına verdiği rastgele önizleme adresi,
+   * sonuna izleme parametresi eklenmiş bağlantılar. Arama motoru bunları ayrı
+   * sayfalar sanarsa değeri böler. Bu satır asıl adresi tek bir yerden
+   * söylüyor; taban `metadataBase` ile aynı kaynaktan geliyor (lib/site.ts).
+   */
+  alternates: { canonical: "/" },
+
+  /**
+   * AÇILIŞ GRAFİĞİ (Open Graph) — bağlantı paylaşıldığında görünen kart.
+   *
+   * WhatsApp, X, LinkedIn ve Slack bu etiketleri okuyor. Yokken paylaşılan
+   * bağlantı çıplak bir URL olarak görünüyordu; hangi siteye gittiğini
+   * anlamayan kimse tıklamıyor. Uygulamanın büyümesi büyük ölçüde
+   * "birine gönderilen bir bağlantı"ya bağlı olduğu için bu kart, arama
+   * motoru sıralamasından daha doğrudan bir kazanç.
+   *
+   * `images` YAZILMIYOR: `app/opengraph-image.tsx` dosyası varken Next bu alanı
+   * kendisi dolduruyor ve mutlak adresini `metadataBase`ten üretiyor. Elle
+   * yazmak, iki yerin ayrışabildiği bir tekrar olurdu.
+   */
+  openGraph: {
+    type: "website",
+    locale: "tr_TR",
+    siteName: "BioMatch",
+    title: "BioMatch — Yapay Zeka Destekli Alışveriş Asistanı",
+    description:
+      "Ne aradığını anlat; fiyat/performans sırasına göre en uygun ürünleri " +
+      "bulayım. Türkiye'deki mağazaların fiyatlarını karşılaştırır.",
+    url: "/",
+  },
+
+  /**
+   * X (Twitter) kartı. `summary_large_image` seçildi çünkü açılış görseli
+   * 1200×630 — küçük kart onu kare bir kutuya kırpar ve içindeki yazı okunmaz
+   * hâle gelirdi.
+   */
+  twitter: {
+    card: "summary_large_image",
+    title: "BioMatch — Yapay Zeka Destekli Alışveriş Asistanı",
+    description:
+      "Ne aradığını anlat; fiyat/performans sırasına göre en uygun ürünleri " +
+      "bulayım.",
+  },
+
+  applicationName: "BioMatch",
+  /** Ana ekrana eklenince görünecek ad ve tam ekran davranışı. */
+  appleWebApp: {
+    capable: true,
+    title: "BioMatch",
+    statusBarStyle: "black-translucent",
+  },
+
+  /**
+   * Telefon numarası ALGILAMA KAPALI.
+   *
+   * iOS Safari, metin içinde rakam dizisi görünce onu kendiliğinden aranabilir
+   * bir bağlantıya çeviriyor. Bu uygulamada her ekran fiyat ve model numarası
+   * dolu ("Logitech G502 X", "8.998,00 TL"); telefon numarası sanılan bu
+   * diziler mavi renge boyanıp tıklanabilir hâle geliyor ve fiyatın üstüne
+   * basan kullanıcı arama ekranına düşüyordu.
+   */
+  formatDetection: { telephone: false },
 };
 
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
+  /**
+   * ÇENTİK VE EV DÜĞMESİ ÇUBUĞU — `viewport-fit=cover`.
+   *
+   * Bu değer olmadan iOS, sayfayı güvenli alanın İÇİNE sıkıştırıyor: çentikli
+   * bir telefonda üstte ve altta uygulamanın hiç boyayamadığı beyaz/siyah
+   * şeritler kalıyor ve tam ekran çalışan sohbet arayüzü kesik görünüyor.
+   *
+   * `cover` ile sayfa ekranın tamamını kaplıyor; karşılığında güvenli alanı
+   * artık BİZ yönetmek zorundayız. `env(safe-area-inset-*)` değerleri ancak bu
+   * ayarla anlamlı bir sayı döndürüyor (bkz. app/globals.css) — ayar olmadan
+   * hepsi sıfır geliyor, yani güvenli alan koduna eklenen her satır sessizce
+   * hiçbir şey yapmıyordu.
+   *
+   * `maximumScale` / `userScalable` BİLEREK verilmedi: yakınlaştırmayı kapatmak
+   * az gören kullanıcı için erişilebilirliği doğrudan kırar. Girdi alanına
+   * odaklanınca oluşan istenmeyen yakınlaştırma, yazı boyutu 16 pikselin üstüne
+   * çıkarılarak çözüldü (bkz. components/chat/ChatInput.tsx).
+   */
+  viewportFit: "cover",
   /**
    * Sohbet arayüzü mobilde tam ekran çalışıyor; adres çubuğu sayfanın zeminiyle
    * aynı renkte olmalı.

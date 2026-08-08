@@ -9,23 +9,46 @@ import type { MarketplaceScraper, ScrapeResult } from "./types";
 export type { ScrapedProduct, ScrapeResult } from "./types";
 
 /**
- * Tek tek pazaryerlerini okuyan scraper'lar.
+ * ---------------------------------------------------------------------------
+ * YEDEK KAYNAKLAR — yalnızca Akakçe/Firecrawl düştüğünde
+ * ---------------------------------------------------------------------------
+ * Akakçe çalışırken bunlar HİÇ ÇAĞRILMAZ (bkz. `activeScrapers`) ama
+ * silinmezler: Firecrawl kotası ay ortasında biterse ya da kaynak bot
+ * korumasına takılırsa uygulamanın ürün gösterebilmesinin tek yolu bunlar.
+ * Yedek yolu silmek, kotanın bittiği gün uygulamayı da bitirir.
  *
- * Akakçe çalışırken bunlar KULLANILMAZ (bkz. `selectScrapers`) ama silinmezler:
- * Firecrawl kotası ay ortasında biterse uygulamanın ürün gösterebilmesinin tek
- * yolu bunlar. Yedek yolu silmek, kotanın bittiği gün uygulamayı da bitirir.
+ * LİSTE İKİYE İNDİ (2026-07-30, kullanıcı kararı): Hepsiburada ve Amazon TR.
+ * Üçü de ölçüldü ve üçü de çalışıyordu — MediaMarkt 24 ürün döndürüyor — ama
+ * yedeğin işi kapsamı ÇOĞALTMAK değil, kaynak düştüğünde ekranı boş
+ * bırakmamak. Her ek kaynak, yedeğe düşülen turu kendi en yavaş isteği kadar
+ * uzatıyor (ölçüm: Hepsiburada 2,9 sn, Amazon 5,3 sn, MediaMarkt 3,2 sn —
+ * paralel gittikleri için tur en yavaşı kadar sürüyor).
+ *
+ * MediaMarkt'ın seçilmemesinin ayrı bir sebebi de var: yalnızca elektronik
+ * satıyor, yani kategorilerin çoğunda zaten boş dönüyor. Trendyol devre dışı
+ * (bkz. trendyol.ts — arama sayfası her UA ile 403).
+ *
+ * İkisi de KAYITLI kalıyor (`SCRAPERS`): koda dokunmadan geri açılabilsinler
+ * ve teşhis betiklerinde görünsünler.
  */
-const MARKETPLACE_SCRAPERS: MarketplaceScraper[] = [
+const FALLBACK_SCRAPERS: MarketplaceScraper[] = [
   hepsiburadaScraper,
-  mediamarktScraper,
   amazonScraper,
-  trendyolScraper,
 ];
 
-/** Kayıtlı tüm scraper'lar. Devre dışı olanlar da listede kalır (görünürlük). */
+/**
+ * Kayıtlı TÜM scraper'lar — yedek kümesinde olmayanlar da dahil.
+ *
+ * Liste `FALLBACK_SCRAPERS`ten AYRI tutuluyor: biri "bu kod var mı" sorusunun
+ * cevabı (teşhis, test), diğeri "bu tur kim çalışacak" sorusunun. İkisi tek
+ * listeye indirilseydi, yedek kümesinden çıkarılan bir kaynak sessizce
+ * görünmez olurdu ve neden çalışmadığını arayan kişi onu hiçbir yerde bulamazdı.
+ */
 export const SCRAPERS: MarketplaceScraper[] = [
   akakceScraper,
-  ...MARKETPLACE_SCRAPERS,
+  ...FALLBACK_SCRAPERS,
+  mediamarktScraper,
+  trendyolScraper,
 ];
 
 /** Scraping tamamen kapatılabilir — test ve CI ortamları için. */
@@ -102,15 +125,33 @@ function recordSuccess(marketplace: string): void {
 /**
  * Bu turda hangi kaynaklar kullanılacak?
  *
- * Akakçe ile diğerleri BİRLİKTE çalıştırılmaz, sırayla denenir. Sebep kredi:
- * Akakçe zaten aynı ürünü satan tüm mağazaların en ucuzunu veriyor, yanına
- * dört pazaryeri daha koymak aynı bilgiyi ikinci kez toplamak olurdu — üstelik
- * her turu dört ek isteğin en yavaşı kadar uzatarak.
+ * ---------------------------------------------------------------------------
+ * AKAKÇE ÖNCELİKLİ — YEDEKLER ONUNLA BİRLİKTE ÇALIŞMAZ
+ * ---------------------------------------------------------------------------
+ * Akakçe (Firecrawl üzerinden) çalışıyorsa dönen liste YALNIZCA onu içerir;
+ * Hepsiburada ve Amazon o turda hiç çağrılmaz. İkisi ancak Akakçe yolu
+ * kapandığında devreye girer.
  *
- * Yedeğe düşme üç durumda olur ve üçü de otomatiktir:
- *   - Firecrawl anahtarı tanımlı değil
- *   - Firecrawl kotası bitti (402 sonrası kilit — bkz. firecrawl.ts)
- *   - Akakçe üst üste sonuç döndürmedi (devre kesici)
+ * Neden birlikte çalıştırılmıyor: Akakçe zaten aynı ürünü satan tüm mağazaların
+ * en ucuzunu veriyor. Yanına iki pazaryeri daha koymak aynı bilgiyi ikinci kez
+ * toplamak olurdu — üstelik her turu o iki isteğin en yavaşı kadar uzatarak
+ * (ölçüm 2026-07-30: Hepsiburada 2,9 sn, Amazon 5,3 sn) ve tekilleştirme
+ * katmanına gereksiz iş yükleyerek.
+ *
+ * ---------------------------------------------------------------------------
+ * YEDEĞE DÜŞME — üçü de otomatik, hiçbiri elle açılmıyor
+ * ---------------------------------------------------------------------------
+ *   1. Firecrawl anahtarı tanımlı değil        -> `isFirecrawlAvailable()`
+ *   2. Firecrawl kotası bitti / anahtar kilitli -> aynı kontrol
+ *      (402/429/401 sonrası kilit — bkz. firecrawl.ts)
+ *   3. Akakçe üst üste 3 tur sonuç döndürmedi   -> devre kesici
+ *
+ * Üçüncüsü, kaynağın bot korumasına takıldığı durumu da kapsıyor: Firecrawl
+ * anahtarı sağlam ve kredisi yerinde olabilir ama sayfa açılmıyorsa sonuç yine
+ * boş döner ve devre üç turda açılır.
+ *
+ * Devre kesici geri KAPANDIĞINDA (10 dk) Akakçe kendiliğinden birinci sıraya
+ * dönüyor; yedekte kalıcı olarak takılı kalınmıyor.
  */
 export function activeScrapers(): MarketplaceScraper[] {
   if (
@@ -121,7 +162,7 @@ export function activeScrapers(): MarketplaceScraper[] {
     return [akakceScraper];
   }
 
-  return MARKETPLACE_SCRAPERS.filter(
+  return FALLBACK_SCRAPERS.filter(
     (scraper) => scraper.enabled && !isBreakerOpen(scraper.marketplace),
   );
 }

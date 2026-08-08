@@ -38,6 +38,7 @@ import {
   isExhausted,
   quotaIdentity,
   readQuota,
+  refundQuota,
 } from "@/lib/chat/quota";
 import { selectProducts } from "@/lib/chat/select";
 import { getChatStore } from "@/lib/chat/session-store";
@@ -1062,6 +1063,49 @@ export async function POST(request: Request): Promise<Response> {
           selection.reasons,
         );
 
+        /**
+         * "Hiç ürün dönmedi VE tek bir kaynak bile başarılı olmadı" — yani
+         * boşluğun sebebi kullanıcının kriterleri değil, arıza.
+         *
+         * İki şart da gerekli: hata alan ama başka bir kaynağın sonuç
+         * döndürdüğü tur, kullanıcı için başarılı bir turdur.
+         */
+        const sourcesFailed =
+          list.marketplaces.length === 0 && list.failures.length > 0;
+
+        /**
+         * --- ARIZADA HAK İADE EDİLİR ---------------------------------------
+         *
+         * Hak, plan kurulurken harcanmıştı (yukarıda) ama kullanıcı karşılığında
+         * HİÇBİR ŞEY görmedi. Arıza bizim tarafımızda; bedelini ona ödetmek
+         * yanlış — hele misafirde, çünkü onun hakkı ömürlük ve bir daha
+         * yenilenmiyor (bkz. lib/chat/tier.ts).
+         *
+         * ÜÇ ŞART DA GEREKLİ:
+         *   sourcesFailed          → boşluğun sebebi arıza; kriter değil.
+         *   recommendations boş    → gerçekten hiçbir şey gösterilmedi.
+         *   !hadRecommendation     → bu arama için daha önce de bir şey
+         *                            görmemişti.
+         *
+         * Üçüncüsü olmasa "başkalarını göster" turunda arıza çıktığında hak
+         * iade edilirdi — oysa kullanıcı ilk listeyi çoktan görmüş, yani
+         * karşılığını almıştı. O tur zaten hak harcamıyor; iade etmek ona
+         * bedava bir arama vermek olurdu.
+         *
+         * `quotaNow` güncelleniyor: turun sonundaki `locked` hesabı bu değeri
+         * okuyor. Güncellenmeseydi hak geri verilmiş ama arayüz kullanıcıyı
+         * yine de kilitli göstermiş olurdu.
+         */
+        if (sourcesFailed && recommendations.length === 0 && !hadRecommendation) {
+          quotaNow = await refundQuota(quotaId, limits);
+
+          console.warn(
+            `[quota] Kaynak arızası nedeniyle arama hakkı iade edildi ` +
+              `(${list.failures.length} kaynak hatası). Kalan: ` +
+              `${quotaNow.limit - quotaNow.used}/${quotaNow.limit}`,
+          );
+        }
+
         const { content, quickReplies } = recommendationMessage(
           state,
           recommendations,
@@ -1069,14 +1113,7 @@ export async function POST(request: Request): Promise<Response> {
           refinement,
           list.marketplaces,
           selection.source,
-          /**
-           * "Hiç ürün dönmedi VE tek bir kaynak bile başarılı olmadı" —
-           * yani boşluğun sebebi kullanıcının kriterleri değil, arıza.
-           *
-           * İki şart da gerekli: hata alan ama başka bir kaynağın sonuç
-           * döndürdüğü tur, kullanıcı için başarılı bir turdur.
-           */
-          list.marketplaces.length === 0 && list.failures.length > 0,
+          sourcesFailed,
         );
 
         // Bir sonraki "başkalarını göster" yenisini bulabilsin.

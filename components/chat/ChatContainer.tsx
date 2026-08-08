@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   AlertTriangle,
+  ExternalLink,
   Eye,
   EyeOff,
   Lock,
@@ -73,8 +74,28 @@ interface ChatContainerProps {
    * kapsamı dışında (bkz. middleware.ts).
    */
   showFeedback?: boolean;
+  /**
+   * "Diğer projelerim" bağlantısı gösterilsin mi?
+   *
+   * Gömülü sürümde KAPALI ve gerekçesi geri bildirim düğmesininkiyle aynı
+   * ailede: `/embed` üçüncü taraf sitelerde iframe içinde çalışıyor. Oraya
+   * BioMatch'in sahibinin kişisel portföyüne çıkan bir bağlantı koymak,
+   * gömmeyi yapan sitenin ziyaretçisini habersizce başka bir yere davet etmek
+   * olurdu — gömen kişinin kabul ettiği şey sohbet, reklam alanı değil.
+   */
+  showProjectsLink?: boolean;
   className?: string;
 }
+
+/**
+ * Sahibin diğer işlerinin durduğu adres.
+ *
+ * Sabit ve KODDA: bir ortam değişkeni olsaydı tanımlanmadığı her dağıtımda
+ * düğme boşa tıklanırdı. Değişmesi kod değişikliği gerektirir ve bu doğru —
+ * yılda bir kez bile değişmeyecek bir adres için sessizce kırılabilen bir
+ * yapılandırma kurmanın karşılığı yok.
+ */
+const PROJECTS_URL = "https://projects.bilalgurkansanli.com";
 
 /** Optimistik kullanıcı mesajları için yerel kimlik. Sunucu kimliğiyle karışmaz. */
 function createLocalId(): string {
@@ -101,6 +122,7 @@ export function ChatContainer({
   user,
   tier = "guest",
   showFeedback = true,
+  showProjectsLink = true,
   className,
 }: ChatContainerProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
@@ -735,14 +757,52 @@ export function ChatContainer({
         `h-14` kenar çubuğunun başlık yüksekliğiyle AYNI — ikisi farklı olsaydı
         logo ile sohbet başlığı aynı hizada durmaz, arayüz eğri görünürdü.
       */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border bg-surface/80 px-3 backdrop-blur-sm sm:px-4">
-        <div className="flex min-w-0 items-center gap-2">
+      {/*
+        ÜÇ SÜTUN: sol | orta | sağ. Ortadaki bağlantının başlığın TAM ORTASINDA
+        durması için kenar sütunların ikisi de `flex-1` — eşit büyüyorlar, yani
+        aralarında kalan öğe gerçek merkeze oturuyor. Sütunlar eşit olmasaydı
+        (soldaki aşama göstergesi, sağdaki iki düğme + tema anahtarı) bağlantı
+        gözle görülür biçimde yana kayardı.
+
+        MUTLAK KONUM (`absolute left-1/2`) ÖNCE DENENDİ VE GERİ ALINDI. Ortalama
+        doğruydu ama akıştan çıktığı için kimseyi itemiyordu: 1024 pikselde
+        32 piksellik ikon bile sağdaki "Geçici sohbet" düğmesinin üstüne
+        biniyordu (ölçüldü: −37 piksel). Sebep, hesabın EKRAN değil BAŞLIK
+        genişliğine bağlı olması — kenar çubuğu (288px) başlıktan düşüyor ve
+        orta ile kenarlar birbirine yaklaşıyor. Flex'te böyle bir durum
+        yapısal olarak oluşamaz: sütunlar birbirini iter, üst üste binmez.
+      */}
+      {/*
+        ÜST GÜVENLİ ALAN — çentik / durum çubuğu.
+
+        Yükseklik `h-14` DEĞİL `calc(3.5rem + env(...))`, çünkü kutu modeli
+        `border-box`: yalnızca `pt` eklemek başlığı yükseltmez, İÇİNİ ezerdi —
+        56 piksellik şeritte tema anahtarı (48px) ve düğmeler zaten sınırda.
+        Yükseklik de birlikte büyüyünce içerik eski ölçüsünü koruyor, şerit
+        yalnızca çentiğin altından başlıyor.
+
+        Tarayıcı sekmesinde bu değer çoğunlukla sıfır (üstteki alanı tarayıcının
+        kendi arayüzü kaplıyor); asıl karşılığını ana ekrana eklenmiş, tam ekran
+        çalışan sürümde veriyor (bkz. app/manifest.ts — `display: standalone`).
+      */}
+      <header className="flex h-[calc(3.5rem+env(safe-area-inset-top))] shrink-0 items-center gap-2 border-b border-border bg-surface/80 px-3 pt-[env(safe-area-inset-top)] backdrop-blur-sm sm:px-4">
+        {/*
+          `lg:ml-20` SÜTUNUN KENDİSİNDE, içindeki aşama göstergesinde değil —
+          ve bu fark ölçülebilir. Sağ sütunda `lg:mr-20` var; o boşluk kaptan
+          düşüldüğü için iki `flex-1` sütun eşit paylaşsa bile ORTA sütun sola
+          kayıyordu (ölçüldü: −40 piksel, yani boşluğun tam yarısı). Aynı payı
+          sola da vermek dengeyi kuruyor.
+
+          Gösterge görsel olarak AYNI yerde kalıyor: içeriden alınan 80 piksel
+          dışarıdan geri veriliyor.
+        */}
+        <div className="flex min-w-0 flex-1 items-center gap-2 lg:ml-20">
           {/* Yalnızca mobilde: çekmeceyi açar. */}
           <button
             type="button"
             onClick={() => setSidebarOpen(true)}
             aria-label="Sohbetleri aç"
-            className="rounded-lg p-2 text-muted transition-colors hover:bg-surface-muted hover:text-foreground md:hidden"
+            className="flex size-10 items-center justify-center rounded-lg text-muted transition-colors hover:bg-surface-muted hover:text-foreground sm:size-9 md:hidden"
           >
             <PanelLeft className="size-4" aria-hidden />
           </button>
@@ -756,19 +816,61 @@ export function ChatContainer({
           </span>
 
           {/*
-            Aşama göstergesi sol kenara YASLANMIYOR — sağ gruptaki `lg:mr-20`
-            ile aynı miktarda içeri çekiliyor. Başlık böylece iki uçtan eşit
-            payla duruyor; biri kenara yapışık, diğeri içeride kalsaydı şerit
-            eğri görünürdü.
-
-            Eşik yine `lg:`: 768'de kenar çubuğu düşüldükten sonra başlığa 480
-            piksel kalıyor ve gösterge (224) + sağdaki düğmeler o genişlikte
-            zaten sınırda — oraya 80 piksel daha eklemek taşırırdı.
+            İçeri çekme artık SÜTUNDA (yukarıdaki `lg:ml-20`), burada değil.
+            Gerekçe orada yazılı: boşluk buradayken sütun genişliklerine
+            girmiyor ve ortadaki bağlantıyı sola kaydırıyordu.
           */}
-          <div className="hidden md:block lg:ml-20">
+          <div className="hidden md:block">
             <StageProgress current={stage} />
           </div>
         </div>
+
+        {/*
+          DİĞER PROJELER — başlığın ORTA sütunu.
+
+          `<a>`, `<button>` DEĞİL. Gidilecek bir adres varsa doğru etiket budur:
+          tarayıcının orta tık / yeni sekmede aç / adresi kopyala davranışları
+          hazır gelir ve ekran okuyucu bunu "bağlantı" diye okur.
+
+          YENİ SEKMEDE açılıyor. Aynı sekmede gitseydi, sohbetin ortasındaki
+          kullanıcı yazdığı her şeyi bırakıp çıkardı. `rel="noopener noreferrer"`
+          ŞART: `noopener` olmadan açılan sayfa `window.opener` üzerinden bu
+          sekmeyi başka bir adrese yönlendirebiliyor (sekme ele geçirme).
+
+          `shrink-0`: dar başlıkta bağlantı ezilip metni sarmasın. Sıkışma
+          kenar sütunlarda oluyor — orada `min-w-0` var ve aşama göstergesi
+          zaten `md:` altında gizli.
+
+          METİN EŞİĞİ `xl:` — ölçümle bulundu. Ortadaki sütun, kenarlardan artan
+          yerin tamamını kaplayabiliyor; 197 piksellik tam metin daha dar
+          başlıklarda kenar sütunları sıkıştırıp aşama göstergesini kırpıyordu.
+          Hesap EKRAN değil BAŞLIK genişliğine bağlı: kenar çubuğu 288 piksel
+          alıyor, yani 1024'lük ekranda başlığa 736 piksel kalıyor. `xl:`
+          eşiğinde (1280 ekran → 992 başlık) üçü de rahat sığıyor; altında
+          32 piksellik ikon kalıyor ve `title` ile `aria-label` ne olduğunu
+          söylüyor.
+        */}
+        {showProjectsLink ? (
+          <a
+            href={PROJECTS_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Diğer projelerim için tıklayın."
+            aria-label="Diğer projelerim için tıklayın."
+            /**
+             * `min-h-10 min-w-10` YALNIZCA mobilde: parmakla dokunulan hedef
+             * 32 pikselde küçük kalıyordu. Masaüstünde imleç hassas olduğu için
+             * eski ölçüsüne dönüyor — orada 40 piksellik bir kutu, yanındaki
+             * düğmelerle aynı hizada durmayan iri bir leke olurdu.
+             */
+            className="flex min-h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium text-muted transition-colors hover:bg-surface-muted hover:text-foreground sm:min-h-0 sm:min-w-0"
+          >
+            <ExternalLink className="size-4 shrink-0" aria-hidden />
+            <span className="hidden xl:inline">
+              Diğer projelerim için tıklayın.
+            </span>
+          </a>
+        ) : null}
 
         {/*
           Eylem grubu sağ kenara YASLANMIYOR — geniş ekranda içeri çekiliyor.
@@ -778,7 +880,7 @@ export function ChatContainer({
           `md:` değil `lg:`: 768'de kenar çubuğu (288px) düşüldükten sonra
           başlığa 480 piksel kalıyor ve o genişlikte bu boşluklar sığmıyor.
         */}
-        <div className="flex shrink-0 items-center gap-1 lg:mr-20">
+        <div className="flex flex-1 items-center justify-end gap-1 lg:mr-20">
           {/*
             GEÇİCİ SOHBET.
 
@@ -809,7 +911,9 @@ export function ChatContainer({
                 : "Geçici Sohbet: geçmiş listende görünmez."
             }
             className={cn(
-              "flex items-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium transition-colors",
+              "flex items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium transition-colors",
+              // Dokunma hedefi mobilde 40px; masaüstünde eski ölçü.
+              "min-h-10 min-w-10 sm:min-h-0 sm:min-w-0",
               "disabled:cursor-not-allowed disabled:opacity-40",
               isTemporary
                 ? "bg-brand/10 text-brand"
@@ -835,7 +939,7 @@ export function ChatContainer({
             onClick={handleNewChat}
             aria-label="Yeni sohbet"
             title="Yeni sohbet"
-            className="rounded-lg p-2 text-muted transition-colors hover:bg-surface-muted hover:text-foreground md:hidden"
+            className="flex size-10 items-center justify-center rounded-lg text-muted transition-colors hover:bg-surface-muted hover:text-foreground sm:size-9 md:hidden"
           >
             <SquarePen className="size-4" aria-hidden />
           </button>
@@ -1050,7 +1154,20 @@ export function ChatContainer({
         kapatacak bir zemine de ihtiyaç duymuyor. Konumu yine sabit; yalnızca
         görsel kabuğu gitti.
       */}
-      <div className="shrink-0 px-4 pb-3 pt-2 sm:px-6">
+      {/*
+        ALT GÜVENLİ ALAN — iOS'un ev düğmesi çubuğu.
+
+        `viewport-fit=cover` (bkz. app/layout.tsx) sayfayı ekranın tamamına
+        yaydığı için en alttaki şerit artık bize ait; orayı yönetmezsek
+        iPhone'un yatay tutamacı doğrudan gönder düğmesinin ve sorumluluk
+        notunun ÜSTÜNE oturuyor.
+
+        `pb-3` KORUNUYOR, `env()` onun ÜSTÜNE ekleniyor: `calc()` olmadan
+        yazılsaydı tutamacı olmayan cihazlarda `env()` sıfır döner ve kutu
+        ekranın en dibine yapışırdı. Bu hâliyle her iki cihazda da doğru:
+        tutamaç varsa kadarınca iner, yoksa eski boşluk aynen kalır.
+      */}
+      <div className="shrink-0 px-4 pt-2 sm:px-6 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
         <div className="mx-auto w-full max-w-3xl">{inputBlock}</div>
       </div>
         </>

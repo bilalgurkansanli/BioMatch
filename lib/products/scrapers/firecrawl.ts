@@ -10,7 +10,8 @@ import { ScrapeError } from "./http";
  * render edip bize HTML olarak verir.
  *
  * KREDİ — bu dosyanın asıl konusu.
- * Her istek 1 kredi, plan 1000 kredi/ay. İki koruma var:
+ * Varsayılan proxy ile her istek 1 kredi, stealth ile 5 (bkz. iki aşamalı
+ * çekim notu aşağıda). Plan 1000 kredi/ay. İki koruma var:
  *
  *   1. `maxAge`: Firecrawl'un kendi önbelleği. Sayfa bu yaştan gençse istek
  *      hedef siteye hiç gitmez ve kredinin küçük bir kısmı harcanır. Süre,
@@ -35,6 +36,58 @@ const API_URL = "https://api.firecrawl.dev/v2/scrape";
 
 /** Firecrawl önbelleğinden kabul edilen en büyük sayfa yaşı. */
 const MAX_AGE_MS = 6 * 60 * 60 * 1000; // 6 saat — PRODUCT_CACHE_TTL_MS ile aynı
+
+/**
+ * ---------------------------------------------------------------------------
+ * İKİ AŞAMALI ÇEKİM — önce ucuz yoklama, gerekirse stealth
+ * ---------------------------------------------------------------------------
+ * Akakçe 2026-07-30'da bot korumasına geçti. Ölçülen tablo:
+ *
+ *   varsayılan proxy, canlı çekim   -> SCRAPE_ALL_ENGINES_FAILED (90 sn verilse de)
+ *   `proxy: "stealth"`, canlı çekim -> 200, 7,5 sn, 174 ürün
+ *
+ * Yani kaynak kapanmadı; varsayılan proxy geçemiyor. Ama stealth'i her isteğe
+ * koymak da yanlış olurdu, çünkü ÖLÇÜLDÜ (2026-07-30, kredi sayacı okunarak):
+ *
+ *   varsayılan + maxAge (önbellek dolu) -> 4,6 sn, 1 KREDİ
+ *   stealth   + maxAge (önbellek dolu) -> 1,5 sn, 5 KREDİ
+ *
+ * Firecrawl ücreti İSTENEN proxy'ye göre kesiyor, işin gerçekten yapılıp
+ * yapılmadığına göre değil. Sabit stealth, önbellekten dönen ucuz yanıtı da beş
+ * katına çıkarırdı — kaynağın çalıştığı günlerde bile.
+ *
+ * Bu yüzden sıra: ÖNCE varsayılan proxy ile kısa bir önbellek yoklaması (1
+ * kredi), boş dönerse stealth (5 kredi). Stealth'in yaptığı çekim Firecrawl'un
+ * önbelleğine düşüyor, dolayısıyla sonraki 6 saat boyunca herkes 1 kredilik
+ * yoldan geçiyor.
+ *
+ * TIRMANMA SUNUCUSUZ ORTAMDA DA ÇALIŞIR: karar tek bir istek içinde veriliyor,
+ * bellekte tutulan bir "bu host stealth istiyor" işaretine dayanmıyor. Öyle bir
+ * işaret her soğuk örnekte sıfırlanır ve her örnek aynı başarısız turu bir kez
+ * daha yaşatırdı.
+ * ---------------------------------------------------------------------------
+ */
+
+/**
+ * Önbellek yoklamasına tanınan süre.
+ *
+ * Önbellekten dönen yanıt tanımı gereği hızlı; ölçülen en kötü durum 4,6 sn.
+ * 6 sn o değerin biraz üstünde: yoklamanın amacı sayfayı çekmek değil,
+ * "hazır mı?" sorusunu ucuza sormak. Daha uzun tutmak, zaten başarısız olacak
+ * bir canlı çekimin altında beklemek ve stealth'e kalan süreyi yemek olurdu.
+ */
+const CACHE_PROBE_MS = 6_000;
+
+/**
+ * Stealth denemesine bırakılması gereken en az süre.
+ *
+ * Canlı stealth çekimi ölçümde 7,5 sn sürdü; önbellekten gelen 1,5 sn. 5 sn,
+ * ikisinin arasında bilinçli bir eşik: altında kalan bir bütçeyle stealth'e
+ * çıkmak 5 krediyi büyük olasılıkla sonuçsuz harcamak olur. O durumda yalnızca
+ * ucuz yoklama yapılıp bırakılıyor — parayı boşa vermektense elimizdekiyle
+ * başarısız olmak yeğ.
+ */
+const STEALTH_MIN_MS = 5_000;
 
 /**
  * Firecrawl'un sayfa üzerinde çalışabileceği süre.
@@ -152,7 +205,10 @@ export async function firecrawlHtml(
     throw new ScrapeError("FIRECRAWL_API_KEY tanımlı değil.");
   }
 
-  const combined = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+  const startedAt = Date.now();
+  /** Çağıranın bütçesinden geriye kalan süre. İki aşama bunu PAYLAŞIR. */
+  const remaining = () => timeoutMs - (Date.now() - startedAt);
+
   let lastError: ScrapeError | null = null;
 
   /**
@@ -160,20 +216,71 @@ export async function firecrawlHtml(
    * sonrakine geçilir — aynı istek içinde, kullanıcı beklemeden.
    *
    * Bunun ucuz olmasının sebebi: 402 ve 429 yanıtları hemen döner (kazıma
-   * yapılmaz), yani bir anahtarı elemek milisaniyeler sürer. Zaman aşımı
-   * bütçesi `combined` üzerinden PAYLAŞILIR, her anahtara yeniden verilmez.
+   * yapılmaz), yani bir anahtarı elemek milisaniyeler sürer.
    */
   for (const [index, apiKey] of keys.entries()) {
     if (isLocked(index)) continue;
 
-    const result = await attempt(apiKey, index, url, combined, timeoutMs);
+    /**
+     * Bütçe TIRMANMAYA yetiyor mu?
+     *
+     * Yetmiyorsa yoklama kalan sürenin tamamını alıyor ve stealth hiç
+     * denenmiyor. Alternatifi, 5 krediyi büyük olasılıkla sonuçsuz harcamak
+     * olurdu: canlı stealth çekimi ölçümde 7,5 sn sürüyor ve elde 5 sn'den az
+     * varsa o çekim zaten yarıda kesilir.
+     */
+    const canEscalate = remaining() >= CACHE_PROBE_MS + STEALTH_MIN_MS;
+    const probeMs = canEscalate ? CACHE_PROBE_MS : remaining();
 
-    if (result.type === "ok") return result.html;
+    if (probeMs <= 0) break;
 
-    lastError = result.error;
+    // --- 1. aşama: ucuz yoklama (varsayılan proxy, 1 kredi) ----------------
+    const probe = await attempt({
+      apiKey,
+      index,
+      url,
+      signal,
+      timeoutMs: probeMs,
+    });
 
-    // Yalnızca hesaba özgü sorunlarda sıradaki anahtara geçilir.
-    if (!result.tryNextKey) throw result.error;
+    if (probe.type === "ok") return probe.html;
+
+    lastError = probe.error;
+
+    // Hesaba özgü sorun: bu anahtarla stealth de çalışmaz, sıradakine geç.
+    if (probe.tryNextKey) continue;
+
+    /**
+     * Stealth'in DÜZELTEMEYECEĞİ bir hata (örn. sayfa gerçekten yok): tırmanmak
+     * yalnızca 5 kredi yakar ve aynı cevabı alır.
+     */
+    if (!probe.retryWithStealth) throw probe.error;
+
+    if (!canEscalate) break;
+
+    const stealthMs = remaining();
+    if (stealthMs < STEALTH_MIN_MS) break;
+
+    // --- 2. aşama: stealth proxy (5 kredi) ---------------------------------
+    console.info(
+      `[firecrawl] Yoklama boş döndü, stealth proxy deneniyor ` +
+        `(${Math.round(stealthMs / 1000)} sn kaldı): ${url}`,
+    );
+
+    const stealth = await attempt({
+      apiKey,
+      index,
+      url,
+      signal,
+      timeoutMs: stealthMs,
+      proxy: "stealth",
+    });
+
+    if (stealth.type === "ok") return stealth.html;
+
+    lastError = stealth.error;
+
+    if (!stealth.tryNextKey) throw stealth.error;
   }
 
   throw (
@@ -184,16 +291,50 @@ export async function firecrawlHtml(
 
 type AttemptResult =
   | { type: "ok"; html: string }
-  | { type: "fail"; error: ScrapeError; tryNextKey: boolean };
+  | {
+      type: "fail";
+      error: ScrapeError;
+      /** Hesaba özgü sorun: aynı istek içinde sıradaki anahtar denensin. */
+      tryNextKey: boolean;
+      /**
+       * Stealth proxy bu hatayı düzeltebilir mi?
+       *
+       * Ayrım kredi meselesi: tırmanmak 5 kredi ve sayfanın gerçekten var
+       * olmadığı bir durumda (404) aynı cevabı beş katı fiyata almak olur.
+       * Buna karşılık zaman aşımı, boş yanıt ve engellenme (403/429) tam da
+       * stealth'in çözdüğü şeyler.
+       */
+      retryWithStealth: boolean;
+    };
 
 /** Tek bir anahtarla tek bir deneme. */
-async function attempt(
-  apiKey: string,
-  index: number,
-  url: string,
-  combined: AbortSignal,
-  timeoutMs: number,
-): Promise<AttemptResult> {
+async function attempt({
+  apiKey,
+  index,
+  url,
+  signal,
+  timeoutMs,
+  proxy,
+}: {
+  apiKey: string;
+  index: number;
+  url: string;
+  /** Çağıranın iptal sinyali. */
+  signal: AbortSignal;
+  /** YALNIZCA bu denemenin süresi — aşamalar bütçeyi paylaşıyor. */
+  timeoutMs: number;
+  /** Verilmezse Firecrawl varsayılanı (ucuz). */
+  proxy?: "stealth";
+}): Promise<AttemptResult> {
+  /**
+   * Sinyal HER DENEMEDE yeniden kuruluyor.
+   *
+   * Tek bir `combined` sinyali iki aşamada paylaşılsaydı, yoklamanın süresi
+   * dolduğu an sinyal iptal olur ve stealth denemesi daha başlamadan ölürdü —
+   * tırmanma hiçbir zaman çalışmazdı.
+   */
+  const combined = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+
   let response: Response;
   try {
     response = await fetch(API_URL, {
@@ -205,6 +346,13 @@ async function attempt(
       body: JSON.stringify({
         url,
         formats: ["html"],
+        /**
+         * Alan YALNIZCA stealth aşamasında gönderiliyor. Her isteğe koymak,
+         * önbellekten dönen yanıtı da 5 krediye çıkarırdı: Firecrawl ücreti
+         * İSTENEN proxy'ye göre kesiyor, işin gerçekten yapılıp yapılmadığına
+         * göre değil (ölçüldü 2026-07-30).
+         */
+        ...(proxy ? { proxy } : {}),
         /**
          * Aradığımız veri sayfanın ana içeriğinde DEĞİL, `<astro-island>`
          * etiketinin `props` niteliğinde (bkz. akakce.ts). Ana içerik
@@ -240,6 +388,12 @@ async function attempt(
     return {
       type: "fail",
       tryNextKey: false,
+      /**
+       * Zaman aşımı, tırmanmanın ASIL tetikleyicisi: varsayılan proxy engelli
+       * bir sayfada takılıp süreyi doldurunca burası çalışıyor. Ölçülen Akakçe
+       * arızasının kod tarafındaki görünümü tam olarak buydu.
+       */
+      retryWithStealth: true,
       error: new ScrapeError(
         timedOut
           ? `Firecrawl zaman aşımı (${timeoutMs} ms).`
@@ -254,6 +408,9 @@ async function attempt(
     return {
       type: "fail",
       tryNextKey: true,
+      // Kredisi bitmiş anahtarla stealth denemek, aynı duvara beş katı fiyatla
+      // toslamak olurdu — üstelik ödenecek kredi zaten yok.
+      retryWithStealth: false,
       error: new ScrapeError("Firecrawl kredisi bitti.", 402),
     };
   }
@@ -263,6 +420,7 @@ async function attempt(
     return {
       type: "fail",
       tryNextKey: true,
+      retryWithStealth: false,
       error: new ScrapeError("Firecrawl hız sınırı.", 429),
     };
   }
@@ -276,6 +434,7 @@ async function attempt(
     return {
       type: "fail",
       tryNextKey: true,
+      retryWithStealth: false,
       error: new ScrapeError(
         `Firecrawl anahtarı reddedildi (HTTP ${response.status}).`,
         response.status,
@@ -284,9 +443,24 @@ async function attempt(
   }
 
   if (!response.ok) {
+    /**
+     * TIRMANMANIN EN SIK GEÇTİĞİ YOL BURASI.
+     *
+     * Ölçülen Akakçe arızasında Firecrawl'ın döndürdüğü iki yanıt da bu dala
+     * düşüyordu: 25 sn bütçeyle `408 SCRAPE_TIMEOUT`, 90 sn bütçeyle
+     * `500 SCRAPE_ALL_ENGINES_FAILED`. İkisi de "sayfaya giremedim" demek ve
+     * ikisini de stealth çözüyor.
+     *
+     * 4xx'in geri kalanı (400 gibi bozuk istek) tırmanmayı hak etmiyor: aynı
+     * gövde stealth ile de reddedilir.
+     */
+    const engelGibi =
+      response.status === 408 || response.status === 499 || response.status >= 500;
+
     return {
       type: "fail",
       tryNextKey: false,
+      retryWithStealth: engelGibi,
       error: new ScrapeError(`Firecrawl HTTP ${response.status}.`, response.status),
     };
   }
@@ -305,9 +479,19 @@ async function attempt(
    */
   const targetStatus = payload.data?.metadata?.statusCode;
   if (targetStatus !== undefined && targetStatus >= 400) {
+    /**
+     * 404 KESİN BİR CEVAP: sayfa yok. Stealth ile denemek aynı boşluğu beş
+     * katı fiyata öğrenmek olur — kategori yolu tahmini yanlış çıktığında
+     * (bkz. fetch.ts, `routeCleared`) tam olarak bu durum yaşanıyor ve orası
+     * zaten aramaya geri düşüyor.
+     *
+     * Geri kalanı (403 "engellendi", 429, 5xx) tırmanmaya değer: bunlar
+     * sayfanın yokluğunu değil, bize kapalı olduğunu söylüyor.
+     */
     return {
       type: "fail",
       tryNextKey: false,
+      retryWithStealth: targetStatus !== 404,
       error: new ScrapeError(`Kaynak sayfa HTTP ${targetStatus}.`, targetStatus),
     };
   }
@@ -316,6 +500,8 @@ async function attempt(
     return {
       type: "fail",
       tryNextKey: false,
+      // Boş yanıtın en yaygın sebebi motorların sayfayı açamaması.
+      retryWithStealth: true,
       error: new ScrapeError(
         `Firecrawl yanıtı boş: ${payload.error ?? "sebep belirtilmedi"}`,
       ),

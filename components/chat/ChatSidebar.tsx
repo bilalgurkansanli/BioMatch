@@ -434,7 +434,8 @@ export function ChatSidebar({
               type="button"
               onClick={onClose}
               aria-label="Menüyü kapat"
-              className="shrink-0 rounded-lg p-1.5 text-muted transition-colors hover:bg-surface-muted hover:text-foreground md:hidden"
+              // 28px'lik kapatma düğmesi parmakla ıskalanıyordu; mobilde 40px.
+              className="flex size-10 shrink-0 items-center justify-center rounded-lg text-muted transition-colors hover:bg-surface-muted hover:text-foreground md:hidden"
             >
               <X className="size-4" aria-hidden />
             </button>

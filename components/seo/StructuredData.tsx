@@ -1,0 +1,110 @@
+import { siteUrl } from "@/lib/site";
+
+/**
+ * ---------------------------------------------------------------------------
+ * Yapılandırılmış veri (JSON-LD)
+ * ---------------------------------------------------------------------------
+ * Arama motoruna sayfanın NE OLDUĞUNU makine okunur biçimde söyler. Meta
+ * etiketler "şu başlık, şu açıklama" der; bu blok "bu bir web uygulaması,
+ * Türkçe, ücretsiz, sahibi şu kişi" der.
+ *
+ * ---------------------------------------------------------------------------
+ * İDDİA UYDURULMUYOR — özellikle `aggregateRating` YOK
+ * ---------------------------------------------------------------------------
+ * Yıldız puanı ve yorum sayısı arama sonucunda en görünür alan ve bu yüzden
+ * uydurulması en cazip olan alan. Uygulamanın toplanmış bir kullanıcı puanı
+ * YOK; olmayan bir sayıyı yazmak hem yanlış hem de Google'ın yapılandırılmış
+ * veri politikasına göre yaptırım sebebi. Sayı gerçekten toplandığında eklenir.
+ *
+ * `SearchAction` da yazılmadı: o işaret, sitede `?q=` biçiminde bir arama
+ * adresi olduğunu söylüyor. BioMatch'te arama bir adres değil bir sohbet turu;
+ * işaret konsaydı arama motoru var olmayan bir adrese istek atardı.
+ *
+ * ---------------------------------------------------------------------------
+ * `price: "0"` — DOĞRU ama eksiksiz değil
+ * ---------------------------------------------------------------------------
+ * Uygulama ücretsiz; para alınmıyor. Kullanım hakkının sınırlı olması
+ * (misafirde tek arama, üyede günde üç) bir ücret değil bir kota, o yüzden
+ * fiyat alanı sıfır kalıyor. Sınırlar politika metninde açıkça yazılı
+ * (bkz. lib/legal/policy.ts).
+ * ---------------------------------------------------------------------------
+ */
+
+const YAZAR = "Bilal Gürkan Şanlı";
+
+export function StructuredData() {
+  const base = siteUrl();
+
+  /**
+   * İki nesne TEK bir `@graph` içinde. Ayrı iki `<script>` de çalışırdı ama
+   * `@id` ile birbirlerine bağlanamazlardı; grafik biçimi "bu uygulama şu
+   * sitenin parçası" ilişkisini kurabiliyor.
+   */
+  const veri = {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "@id": `${base}/#website`,
+        url: `${base}/`,
+        name: "BioMatch",
+        description:
+          "Sohbet ederek ihtiyacını anlatan, fiyat/performans oranını " +
+          "hesaplayan ve Türkiye'deki mağazaların fiyatlarını karşılaştıran " +
+          "yapay zeka alışveriş asistanı.",
+        inLanguage: "tr-TR",
+        publisher: { "@id": `${base}/#kisi` },
+      },
+      {
+        "@type": "Person",
+        "@id": `${base}/#kisi`,
+        name: YAZAR,
+        url: "https://projects.bilalgurkansanli.com",
+      },
+      {
+        "@type": "WebApplication",
+        "@id": `${base}/#uygulama`,
+        name: "BioMatch",
+        url: `${base}/`,
+        /**
+         * `ShoppingApplication`: schema.org'un tanıdığı kategori adı. Serbest
+         * metin ("alışveriş asistanı") yazmak, alanı doldurup hiçbir şey
+         * anlatmamak olurdu.
+         */
+        applicationCategory: "ShoppingApplication",
+        operatingSystem: "Web",
+        browserRequirements: "JavaScript gerekir",
+        inLanguage: "tr-TR",
+        isPartOf: { "@id": `${base}/#website` },
+        author: { "@id": `${base}/#kisi` },
+        offers: {
+          "@type": "Offer",
+          price: "0",
+          priceCurrency: "TRY",
+        },
+        featureList: [
+          "Sohbetle ihtiyaç belirleme",
+          "Fiyat/performans skoruna göre sıralama",
+          "Mağaza fiyatlarını karşılaştırma",
+          "Ürün karşılaştırma tablosu",
+        ],
+      },
+    ],
+  };
+
+  /**
+   * `dangerouslySetInnerHTML` burada güvenli: içerik dışarıdan gelmiyor,
+   * yukarıdaki sabit nesneden üretiliyor. Yine de `<` kaçırılıyor — JSON
+   * içinde beliren bir `</script>` dizisi etiketi erkenden kapatabilir ve
+   * kalan metin sayfaya HTML olarak düşerdi. Bu veride öyle bir dize yok ama
+   * korumanın maliyeti de yok.
+   */
+  return (
+    <script
+      type="application/ld+json"
+      dangerouslySetInnerHTML={{
+        __html: JSON.stringify(veri).replace(/</g, "\\u003c"),
+      }}
+    />
+  );
+}

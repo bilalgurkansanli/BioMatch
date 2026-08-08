@@ -12,6 +12,9 @@
     "test:robots": "tsx scripts/test-robots.mts",
     "test:question": "tsx scripts/test-question.mts",
     "test:akakce": "tsx scripts/test-akakce.mts",
+    "test:firecrawl": "tsx scripts/test-firecrawl.mts",
+    "test:quota": "tsx scripts/test-quota.mts",
+    "test:sources": "tsx scripts/test-sources.mts",
     "test:category": "tsx scripts/test-category.mts",
     "test:score": "tsx scripts/test-score.mts",
     "test:filter": "tsx scripts/test-filter.mts",
@@ -27,7 +30,8 @@
     "db:generate": "prisma generate",
     "db:push": "prisma db push",
     "db:migrate": "prisma migrate dev",
-    "db:studio": "prisma studio"
+    "db:studio": "prisma studio",
+    "test:safe-url": "tsx scripts/test-safe-url.mts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.115.0",

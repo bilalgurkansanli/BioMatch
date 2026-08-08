@@ -438,6 +438,32 @@ Hak, kategori planı gerçekten kurulduğunda harcanır — reddedilen ya da
   **yeni** bir arama başlatmak istediğinde reddedilir. Kapatılsaydı misafir ilk
   mesajından sonra kilitlenir, hakkı hiç kullanılmadan yanardı.
 
+### Arızada hak iade edilir
+
+Hak arama **başlarken** harcanıyor ve bu doğru: sayaç, koruduğu maliyetin
+önünde durmalı. Ama arada bir boşluk vardı — hak gidiyor, ürün çekimi sonra
+yapılıyor ve çekim tamamen başarısız olursa kullanıcı hiçbir şey görmediği
+hâlde hakkı yanıyordu.
+
+Ölçüldü (2026-07-30): veri kaynağı bot korumasına takıldı, iki tur üst üste boş
+döndü ve o kimliğin misafir hakkı tükendi. Misafirin hakkı **ömürlük** olduğu
+için sonuç kalıcıydı: kullanıcı, bizim tarafımızdaki bir arıza yüzünden
+uygulamayı bir daha hiç deneyemez hâle geliyordu.
+
+Artık üç şart birden sağlanırsa hak geri veriliyor
+([`refundQuota`](lib/chat/quota.ts)):
+
+| Şart | Neden gerekli |
+| --- | --- |
+| Hiçbir kaynak başarılı olmadı | Boşluğun sebebi arıza; kullanıcının kriteri değil |
+| Hiç ürün gösterilmedi | Gerçekten karşılıksız kalmış olmalı |
+| Bu arama için daha önce de ürün görmemişti | Yoksa "başkalarını göster" turundaki arıza, ilk listeyi çoktan görmüş kullanıcıya bedava arama verirdi |
+
+Sayaç **sıfırın altına inmez** (`GREATEST(count - 1, 0)`). Kullanıcıya da
+söyleniyor: arıza mesajı artık "arama hakkını harcamadım, iade ettim" diyor ve
+bu söz koddaki davranışla birebir aynı. `npm run test:quota` ile doğrulanır —
+sentetik kimlikle çalışır, kimsenin satırına dokunmaz.
+
 **Gizlilik:** hiçbir sayaç tablosunda IP adresi tutulmaz. `identity_hash`,
 `QUOTA_SALT` ile karıştırılmış SHA-256 özetidir (misafirde `ip:<adres>`, üyede
 `user:<uuid>`) — sayaç tutmak için IP'nin kendisini bilmek gerekmiyor, "aynı
@@ -589,6 +615,25 @@ yazılan hiçbir şey üretime gitmez.
 ve RLS'i tamamen baypas eden bir anahtarın kullanılmadığı yerde durması sadece
 sızma yüzeyi. Daha önce tanımlandıysa barındırma ortamından da silin.
 
+### Alan adı: biomatch.bilalgurkansanli.com
+
+Adres **üç yerden birden** okunuyor ve hepsi tek kaynaktan gelir
+([lib/site.ts](lib/site.ts)): paylaşım bağlantıları, `robots.txt` + `sitemap.xml`
+ve meta veri tabanı (`metadataBase`).
+
+Alan adı bağlanırken **üç panelin üçü de** güncellenmeli; biri unutulursa arıza
+sessiz olur:
+
+| Yer | Ne yazılmalı | Unutulursa |
+| --- | --- | --- |
+| Vercel > Settings > Environment Variables | `NEXT_PUBLIC_SITE_URL=https://biomatch.bilalgurkansanli.com` | Paylaşım linkleri ve kanonik adres tahmine düşer |
+| Vercel > Domains + DNS (CNAME) | `biomatch` → Vercel | Site açılmaz |
+| Supabase > Authentication > URL Configuration | Site URL + Redirect URL olarak yeni adres | **Google girişi sessizce kırılır** |
+| Google Cloud Console > OAuth istemcisi | Authorized redirect URI: `https://biomatch.bilalgurkansanli.com/auth/callback` | **Google girişi sessizce kırılır** |
+
+Son ikisi en tehlikelisi: uygulama açılır, her şey çalışıyor görünür, yalnızca
+giriş denemesi hata sayfasına düşer.
+
 ### Arama motorları
 
 `robots.txt` ([app/robots.ts](app/robots.ts)) ve `sitemap.xml`
@@ -601,6 +646,44 @@ kendisini durduruyor ama yalnızca kurallara uyan tarayıcıyı bağlıyor; sayf
 tutuyor. Paylaşılan sohbetlerin dizine girmemesi
 [gizlilik politikasında kullanıcıya taahhüt edilmiş](lib/legal/policy.ts) bir
 davranış.
+
+### Paylaşım kartı, yapılandırılmış veri, ana ekrana ekleme
+
+| Ne | Nerede | Not |
+| --- | --- | --- |
+| Open Graph + X kartı | [app/layout.tsx](app/layout.tsx) | `og:image` elle yazılmıyor; Next dosya konvansiyonundan üretiyor |
+| Paylaşım görseli (1200×630) | [app/opengraph-image.tsx](app/opengraph-image.tsx) | Derlemede üretilir; **dış font/görsel çağrısı yok** |
+| Kanonik adres | `alternates.canonical` | `www`'lu/`www`'suz ve önizleme adreslerinin değeri bölmesini engeller |
+| JSON-LD | [components/seo/StructuredData.tsx](components/seo/StructuredData.tsx) | Yalnızca ana sayfada — dizine kapalı sayfalara işaret konmuyor |
+| Manifest | [app/manifest.ts](app/manifest.ts) | `display: standalone`, maskable ikon |
+
+**Uydurulmayan iki alan var ve bilerek yok.** `aggregateRating` (yıldız puanı)
+yazılmadı: toplanmış bir kullanıcı puanı yok ve olmayan bir sayıyı yazmak hem
+yanlış hem de Google'ın yaptırım sebebi. `SearchAction` da yok: o işaret sitede
+`?q=` biçiminde bir arama adresi olduğunu söyler, oysa burada arama bir adres
+değil bir sohbet turu — işaret konsaydı tarayıcı var olmayan bir adrese istek
+atardı.
+
+Paylaşım görseli neden üretiliyor: elle çizilmiş bir PNG her metin
+değişikliğinde yeniden çizim işi demek ve o iş çoğunlukla yapılmıyor — görsel,
+siteyle çelişen eski bir vaadi aylarca taşıyor.
+
+### Mobil
+
+Ölçülen ve düzeltilenler (375 px, gerçek DOM üzerinden):
+
+| Sorun | Etkisi | Çözüm |
+| --- | --- | --- |
+| Girdi yazısı 14 px | iOS, alana dokunulunca **sayfayı otomatik büyütüyordu** | Mobilde 16 px (`text-base sm:text-sm`) |
+| `viewport-fit` yok | Çentikli ekranda üst/alt şeritler boş kalıyordu | `viewportFit: "cover"` + `env(safe-area-inset-*)` |
+| Dokunma hedefleri 28–32 px | Parmakla ıskalanıyordu | Mobilde 40 px; masaüstünde eski ölçü |
+
+Yakınlaştırma **kapatılmadı** (`maximum-scale` yok): o ayar sayfayı büyütmek
+*isteyen* kullanıcıyı da engeller ve az gören biri için erişilebilirliği kırar.
+Otomatik büyütme sorunu yazı boyutuyla çözüldü — kimseden bir şey götürmeden.
+
+Masaüstü ölçüleri değişmedi: başlık 56 px, ortadaki bağlantı tam merkezde,
+girdi 14 px.
 
 ### Hata ekranları
 
@@ -677,25 +760,68 @@ Birincil kaynak **Akakçe**'dir ve sayfa Firecrawl üzerinden okunur. Pazaryeri
 scraper'ları (Hepsiburada, MediaMarkt, Amazon, Trendyol) **yedektir** — Akakçe
 çalışırken hiç çağrılmazlar.
 
+#### İki aşamalı çekim: ucuz yoklama → gerekirse stealth
+
+Akakçe'nin bot koruması **oran tabanlı**: aynı sayfa saatler arayla hem
+`SCRAPE_ALL_ENGINES_FAILED` hem `200` dönebiliyor (ölçüldü 2026-07-30). Varsayılan
+proxy engellendiğinde çözüm Firecrawl'un `proxy: "stealth"` seçeneği — ama onu
+her isteğe koymak pahalı. Ölçülen kredi tablosu:
+
+| İstek | Süre | Kredi |
+| --- | --- | --- |
+| Varsayılan proxy + `maxAge` (önbellek dolu) | 4,6 sn | **1** |
+| `stealth` + `maxAge` (önbellek dolu) | 1,5 sn | **5** |
+| `stealth`, canlı çekim | 7,5 sn | 5 |
+| Varsayılan proxy, canlı çekim (engelliyken) | — | başarısız |
+
+Firecrawl ücreti **istenen** proxy'ye göre kesiyor, işin gerçekten yapılıp
+yapılmadığına göre değil. Sabit stealth, önbellekten dönen ucuz yanıtı da beş
+katına çıkarırdı.
+
+Bu yüzden sıra: önce varsayılan proxy ile kısa bir **önbellek yoklaması**
+(1 kredi), boş dönerse **stealth** (5 kredi). Stealth'in çektiği sayfa
+Firecrawl'un önbelleğine düştüğü için sonraki 6 saat herkes ucuz yoldan geçiyor.
+
+Tırmanma **yapılmayan** durumlar: hedef 404 (sayfa gerçekten yok), 402/429/401
+(hesap sorunu), ve dar bütçe (yarıda kesilecek bir stealth çekimi krediyi
+sonuçsuz harcar). `npm run test:firecrawl` ile doğrulanır — `fetch` taklit
+edilir, **0 kredi** harcar. Canlı bağımlı bir test bu dalda kodun bozulduğunu
+değil sitenin o anki hâlini ölçerdi.
+
 İkisi **birlikte** çalıştırılmaz, sırayla denenir. Sebep kredi ve süre: Akakçe
 zaten aynı ürünü satan tüm mağazaların en ucuzunu veriyor; yanına dört pazaryeri
-daha koymak aynı bilgiyi ikinci kez toplamak olurdu, üstelik her turu bu dört
-isteğin en yavaşı kadar uzatarak.
+daha koymak aynı bilgiyi ikinci kez toplamak olurdu, üstelik her turu bu
+isteklerin en yavaşı kadar uzatarak.
+
+**Yedek kümesi: Hepsiburada + Amazon TR.** Akakçe/Firecrawl yolu açıkken bu
+ikisi **hiç çağrılmaz**; yalnızca o yol kapandığında devreye girerler.
 
 Yedeğe düşme üç durumda olur ve üçü de otomatiktir:
 
 | Durum | Nasıl anlaşılır |
 | ----- | --------------- |
 | Firecrawl anahtarı tanımlı değil | `FIRECRAWL_API_KEY` boş |
-| Firecrawl kotası bitti | 402 sonrası o anahtar 6 saat kilitlenir |
+| Firecrawl kotası bitti | 402/429/401 sonrası o anahtar kilitlenir |
 | Akakçe üst üste sonuç döndürmedi | Devre kesici (3 başarısızlık → 10 dk) |
 
-Yedek yol **silinmedi**: Firecrawl kotası ay ortasında biterse uygulamanın ürün
-gösterebilmesinin tek yolu odur. Yedeği silmek, kotanın bittiği gün uygulamayı
-da bitirir.
+Üçüncüsü kaynağın **bot korumasına takıldığı** durumu da kapsıyor: anahtar
+sağlam ve kredi yerinde olabilir ama sayfa açılmıyorsa sonuç yine boş döner.
+Devre kesici 10 dakika sonra kapanınca Akakçe kendiliğinden birinci sıraya
+döner — yedekte kalıcı olarak takılı kalınmaz.
+
+**MediaMarkt ve Trendyol yedek kümesinde değil** ama kayıtlı kalıyorlar
+(`SCRAPERS`), yani koda dokunmadan geri açılabilirler. MediaMarkt ölçümde
+çalışıyor (24 ürün) ama yalnızca elektronik satıyor, yani kategorilerin
+çoğunda zaten boş dönüyor; yedeğin işi kapsamı çoğaltmak değil, kaynak
+düştüğünde ekranı boş bırakmamak. Trendyol devre dışı (her UA ile 403).
+
+Ölçülen yedek süreleri (2026-07-30, paralel gittikleri için tur en yavaşı kadar
+sürer): Hepsiburada 2,9 sn / 36 ürün, Amazon 5,3 sn / 45 ürün.
 
 Kaynak seçimi tek yerde: `activeScrapers()` —
 [lib/products/scrapers/index.ts](lib/products/scrapers/index.ts).
+`npm run test:sources` ile doğrulanır (ağ erişimi yok): Akakçe açıkken listede
+yalnızca o var, kapalıyken yalnızca Hepsiburada + Amazon.
 
 > Ürün linkleri Akakçe yolunda **Akakçe sayfasına** gider; oradan kullanıcı
 > mağazayı kendi seçer. Yedek yolda link doğrudan pazaryerine gider.
