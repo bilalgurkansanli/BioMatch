@@ -41,10 +41,16 @@ export default function EmbedPage() {
    * (bkz. lib/chat/tier.ts).
    */
   return (
+    /**
+     * `showProjectsLink` KAPALI: bu sayfa üçüncü taraf sitelerde iframe içinde
+     * çalışıyor. Gömmeyi yapan sitenin kabul ettiği şey sohbet; ziyaretçisini
+     * habersizce başka bir adrese davet eden bir bağlantı değil.
+     */
     <ChatContainer
       initialMessages={[WELCOME_MESSAGE]}
       user={null}
       showFeedback={false}
+      showProjectsLink={false}
     />
   );
 }

@@ -863,11 +863,37 @@ export function recommendationMessage(
    * onlarda değil, kullanıcı boşuna uğraşır ve değiştirdiği ayar sonraki
    * turda yanlış sonuç verir.
    */
+  /**
+   * METİN İKİ KEZ DÜZELTİLDİ; ikincisinin sebebi ölçülmüş bir yanlışlık.
+   *
+   * Eski hâli şöyleydi: "bu geçici bir bağlantı sorunu, senin bütçen ya da
+   * tercihlerinle ilgisi yok. Tekrar deneyeyim mi?" İki cümlesi de sorunluydu:
+   *
+   *   1. "GEÇİCİ BAĞLANTI SORUNU" — arızanın sebebini biliyormuş gibi
+   *      konuşuyordu. 2026-07-30'da gerçekleşen arıza bağlantı sorunu DEĞİLDİ:
+   *      kaynak site bot korumasına geçmişti ve o gün ne kadar denense
+   *      düzelmeyecekti. Kullanıcı, sonu olmayan bir "tekrar dene" döngüsüne
+   *      davet ediliyordu.
+   *
+   *   2. "SENİN BÜTÇENLE İLGİSİ YOK" — doğruyu söylerken yanlış bir güvence
+   *      veriyordu. Kullanıcının bütçesiyle ilgisi yoktu ama ARAMA HAKKIYLA
+   *      doğrudan ilgisi vardı: hak plan kurulurken harcanıyor ve o turda
+   *      yanıyordu. Cümle, tam da kaybedilen şeyin kaybedilmediğini ima
+   *      ediyordu.
+   *
+   * Yeni metin sebep UYDURMUYOR ("ulaşamadım" — bildiğimiz kadarı bu) ve
+   * hakkın iade edildiğini AÇIKÇA söylüyor. İade sözü boş değil; rota bunu
+   * gerçekten yapıyor (bkz. app/api/chat/route.ts — `refundQuota`) ve o kod
+   * kalkarsa bu cümle de kalkmalı.
+   */
   if (recommendations.length === 0 && sourcesFailed) {
     return {
       content:
-        `Fiyat kaynağına şu an ulaşamadım — bu geçici bir bağlantı sorunu, ` +
-        `senin bütçen ya da tercihlerinle ilgisi yok. Tekrar deneyeyim mi?`,
+        `Fiyat kaynağına şu an ulaşamadım. Sorun senin bütçende ya da ` +
+        `tercihlerinde değil, bizim veri kaynağımızda — bu yüzden arama ` +
+        `hakkını harcamadım, iade ettim.\n\n` +
+        `Hemen tekrar denemek işe yarayabilir; yaramazsa kaynak bir süredir ` +
+        `kapalı olabilir, biraz sonra dönmeni öneririm.`,
       quickReplies: ["Yeniden dene", "Başka ürün arayayım"],
     };
   }

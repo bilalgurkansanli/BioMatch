@@ -286,3 +286,71 @@ export async function consumeQuota(
     return unmeasured(limit);
   }
 }
+
+/**
+ * ---------------------------------------------------------------------------
+ * Harcanmış bir hakkı GERİ VERİR
+ * ---------------------------------------------------------------------------
+ * Hak, arama BAŞLARKEN harcanıyor (bkz. app/api/chat/route.ts) ve bu doğru:
+ * sayaç, korumak istediği maliyetin önünde durmalı. Ama o sıra bir boşluk
+ * bırakıyordu — hak gidiyor, ürün çekimi sonra yapılıyor ve çekim TAMAMEN
+ * başarısız olursa kullanıcı hiçbir şey görmediği hâlde hakkı yanmış oluyordu.
+ *
+ * ÖLÇÜLDÜ (2026-07-30): Akakçe bot korumasına takıldı, iki tur üst üste boş
+ * döndü ve o kimliğin misafir hakkı tükendi. Misafirin hakkı ÖMÜRLÜK olduğu
+ * için sonuç kalıcı: kullanıcı, bizim tarafımızdaki bir arıza yüzünden
+ * uygulamayı bir daha hiç deneyemez hâle geliyordu. Faturayı hatayı yapmayan
+ * taraf ödüyordu.
+ *
+ * NEDEN "SONRA HARCA" DEĞİL DE İADE:
+ * Harcamayı çekim başarılı olduktan sonraya almak da düşünüldü ama akışı
+ * bozuyor — planın kurulduğu tur ile ürünlerin gösterildiği tur çoğu zaman AYNI
+ * DEĞİL, arada 3-4 soru var. O tasarımda kullanıcı arka arkaya plan kurup hiç
+ * sayaç kıpırdatmadan LLM maliyeti üretebilirdi. İade, sayacın koruyucu sırasını
+ * bozmadan yalnızca haksız kalan durumu düzeltiyor.
+ *
+ * TABANI SIFIR (`GREATEST(count - 1, 0)`): eksiye düşen bir sayaç, kullanıcıya
+ * hiç kazanmadığı bir arama hakkı vermek olurdu. Satır yoksa hiçbir şey yapmaz —
+ * iade edilecek bir harcama da yok demektir.
+ */
+export async function refundQuota(
+  hash: string,
+  limits: TierLimits,
+): Promise<QuotaStatus> {
+  const limit = limits.searches;
+
+  const early = shortCircuit(limit);
+  if (early) return early;
+
+  try {
+    const { prisma } = await import("@/lib/prisma");
+
+    if (limits.window === "lifetime") {
+      await prisma.$executeRaw`
+        UPDATE public.guest_usage
+        SET count = GREATEST(count - 1, 0), updated_at = now()
+        WHERE identity_hash = ${hash}
+      `;
+    } else {
+      await prisma.$executeRaw`
+        UPDATE public.daily_usage
+        SET count = GREATEST(count - 1, 0), updated_at = now()
+        WHERE identity_hash = ${hash} AND day = ${today()}
+      `;
+    }
+
+    /**
+     * Güncel durum YENİDEN OKUNUYOR, elde tutulan sayıdan çıkarılmıyor. Fark
+     * eşzamanlılıkta ortaya çıkar: aynı kimlikle paralel giden başka bir tur
+     * sayacı değiştirmiş olabilir ve bellekteki değer onu görmez.
+     */
+    return await readQuota(hash, limits);
+  } catch (cause) {
+    /**
+     * İade edilemezse kullanıcı bir hak kaybeder ama sohbet AKSAMAZ. Bu yönde
+     * hata yapmak doğru: iade bir düzeltme, turun kendisi değil.
+     */
+    console.error("[quota] Hak iade edilemedi.", cause);
+    return unmeasured(limit);
+  }
+}

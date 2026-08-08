@@ -438,6 +438,32 @@ Hak, kategori planı gerçekten kurulduğunda harcanır — reddedilen ya da
   **yeni** bir arama başlatmak istediğinde reddedilir. Kapatılsaydı misafir ilk
   mesajından sonra kilitlenir, hakkı hiç kullanılmadan yanardı.
 
+### Arızada hak iade edilir
+
+Hak arama **başlarken** harcanıyor ve bu doğru: sayaç, koruduğu maliyetin
+önünde durmalı. Ama arada bir boşluk vardı — hak gidiyor, ürün çekimi sonra
+yapılıyor ve çekim tamamen başarısız olursa kullanıcı hiçbir şey görmediği
+hâlde hakkı yanıyordu.
+
+Ölçüldü (2026-07-30): veri kaynağı bot korumasına takıldı, iki tur üst üste boş
+döndü ve o kimliğin misafir hakkı tükendi. Misafirin hakkı **ömürlük** olduğu
+için sonuç kalıcıydı: kullanıcı, bizim tarafımızdaki bir arıza yüzünden
+uygulamayı bir daha hiç deneyemez hâle geliyordu.
+
+Artık üç şart birden sağlanırsa hak geri veriliyor
+([`refundQuota`](lib/chat/quota.ts)):
+
+| Şart | Neden gerekli |
+| --- | --- |
+| Hiçbir kaynak başarılı olmadı | Boşluğun sebebi arıza; kullanıcının kriteri değil |
+| Hiç ürün gösterilmedi | Gerçekten karşılıksız kalmış olmalı |
+| Bu arama için daha önce de ürün görmemişti | Yoksa "başkalarını göster" turundaki arıza, ilk listeyi çoktan görmüş kullanıcıya bedava arama verirdi |
+
+Sayaç **sıfırın altına inmez** (`GREATEST(count - 1, 0)`). Kullanıcıya da
+söyleniyor: arıza mesajı artık "arama hakkını harcamadım, iade ettim" diyor ve
+bu söz koddaki davranışla birebir aynı. `npm run test:quota` ile doğrulanır —
+sentetik kimlikle çalışır, kimsenin satırına dokunmaz.
+
 **Gizlilik:** hiçbir sayaç tablosunda IP adresi tutulmaz. `identity_hash`,
 `QUOTA_SALT` ile karıştırılmış SHA-256 özetidir (misafirde `ip:<adres>`, üyede
 `user:<uuid>`) — sayaç tutmak için IP'nin kendisini bilmek gerekmiyor, "aynı
@@ -676,6 +702,34 @@ katalog**. Hepsi başarısız olsa bile uygulama çalışmaya devam eder.
 Birincil kaynak **Akakçe**'dir ve sayfa Firecrawl üzerinden okunur. Pazaryeri
 scraper'ları (Hepsiburada, MediaMarkt, Amazon, Trendyol) **yedektir** — Akakçe
 çalışırken hiç çağrılmazlar.
+
+#### İki aşamalı çekim: ucuz yoklama → gerekirse stealth
+
+Akakçe'nin bot koruması **oran tabanlı**: aynı sayfa saatler arayla hem
+`SCRAPE_ALL_ENGINES_FAILED` hem `200` dönebiliyor (ölçüldü 2026-07-30). Varsayılan
+proxy engellendiğinde çözüm Firecrawl'un `proxy: "stealth"` seçeneği — ama onu
+her isteğe koymak pahalı. Ölçülen kredi tablosu:
+
+| İstek | Süre | Kredi |
+| --- | --- | --- |
+| Varsayılan proxy + `maxAge` (önbellek dolu) | 4,6 sn | **1** |
+| `stealth` + `maxAge` (önbellek dolu) | 1,5 sn | **5** |
+| `stealth`, canlı çekim | 7,5 sn | 5 |
+| Varsayılan proxy, canlı çekim (engelliyken) | — | başarısız |
+
+Firecrawl ücreti **istenen** proxy'ye göre kesiyor, işin gerçekten yapılıp
+yapılmadığına göre değil. Sabit stealth, önbellekten dönen ucuz yanıtı da beş
+katına çıkarırdı.
+
+Bu yüzden sıra: önce varsayılan proxy ile kısa bir **önbellek yoklaması**
+(1 kredi), boş dönerse **stealth** (5 kredi). Stealth'in çektiği sayfa
+Firecrawl'un önbelleğine düştüğü için sonraki 6 saat herkes ucuz yoldan geçiyor.
+
+Tırmanma **yapılmayan** durumlar: hedef 404 (sayfa gerçekten yok), 402/429/401
+(hesap sorunu), ve dar bütçe (yarıda kesilecek bir stealth çekimi krediyi
+sonuçsuz harcar). `npm run test:firecrawl` ile doğrulanır — `fetch` taklit
+edilir, **0 kredi** harcar. Canlı bağımlı bir test bu dalda kodun bozulduğunu
+değil sitenin o anki hâlini ölçerdi.
 
 İkisi **birlikte** çalıştırılmaz, sırayla denenir. Sebep kredi ve süre: Akakçe
 zaten aynı ürünü satan tüm mağazaların en ucuzunu veriyor; yanına dört pazaryeri

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   AlertTriangle,
+  ExternalLink,
   Eye,
   EyeOff,
   Lock,
@@ -73,8 +74,28 @@ interface ChatContainerProps {
    * kapsamı dışında (bkz. middleware.ts).
    */
   showFeedback?: boolean;
+  /**
+   * "Diğer projelerim" bağlantısı gösterilsin mi?
+   *
+   * Gömülü sürümde KAPALI ve gerekçesi geri bildirim düğmesininkiyle aynı
+   * ailede: `/embed` üçüncü taraf sitelerde iframe içinde çalışıyor. Oraya
+   * BioMatch'in sahibinin kişisel portföyüne çıkan bir bağlantı koymak,
+   * gömmeyi yapan sitenin ziyaretçisini habersizce başka bir yere davet etmek
+   * olurdu — gömen kişinin kabul ettiği şey sohbet, reklam alanı değil.
+   */
+  showProjectsLink?: boolean;
   className?: string;
 }
+
+/**
+ * Sahibin diğer işlerinin durduğu adres.
+ *
+ * Sabit ve KODDA: bir ortam değişkeni olsaydı tanımlanmadığı her dağıtımda
+ * düğme boşa tıklanırdı. Değişmesi kod değişikliği gerektirir ve bu doğru —
+ * yılda bir kez bile değişmeyecek bir adres için sessizce kırılabilen bir
+ * yapılandırma kurmanın karşılığı yok.
+ */
+const PROJECTS_URL = "https://projects.bilalgurkansanli.com";
 
 /** Optimistik kullanıcı mesajları için yerel kimlik. Sunucu kimliğiyle karışmaz. */
 function createLocalId(): string {
@@ -101,6 +122,7 @@ export function ChatContainer({
   user,
   tier = "guest",
   showFeedback = true,
+  showProjectsLink = true,
   className,
 }: ChatContainerProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
@@ -779,6 +801,45 @@ export function ChatContainer({
           başlığa 480 piksel kalıyor ve o genişlikte bu boşluklar sığmıyor.
         */}
         <div className="flex shrink-0 items-center gap-1 lg:mr-20">
+          {/*
+            DİĞER PROJELER — siteden ÇIKAN tek bağlantı.
+
+            `<a>`, `<button>` DEĞİL. Gidilecek bir adres varsa doğru etiket
+            budur: tarayıcının orta tık / yeni sekmede aç / adresi kopyala
+            davranışları hazır gelir ve ekran okuyucu bunu "bağlantı" diye
+            okur. Bir `onClick` + `router.push` aynı görüntüyü verir ama
+            bunların hepsini elle yeniden yazmak gerekirdi.
+
+            YENİ SEKMEDE açılıyor. Aynı sekmede gitseydi, sohbetin ortasındaki
+            kullanıcı yazdığı her şeyi bırakıp çıkardı; sohbet sunucuda duruyor
+            ama geri dönmek yine de bir "geri" tuşu ve bir yeniden yükleme
+            demek. Bir portföy bağlantısı, kullanıcının asıl işini kesmemeli.
+
+            `rel="noopener noreferrer"` ŞART: `noopener` olmadan açılan sayfa
+            `window.opener` üzerinden bu sekmeyi başka bir adrese
+            yönlendirebiliyor (sekme ele geçirme).
+
+            Metin `sm:` altında GİZLİ, ikon kalıyor. Tam cümle 56 piksellik
+            şeritte dar ekranda "Geçici sohbet"i ve tema anahtarını ezerdi;
+            aynı çözüm zaten komşu düğmede de uygulanıyor. İkonun tek başına
+            ne olduğunu `title` ve `aria-label` söylüyor.
+          */}
+          {showProjectsLink ? (
+            <a
+              href={PROJECTS_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Diğer projelerim için tıklayın."
+              aria-label="Diğer projelerim için tıklayın."
+              className="flex items-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium text-muted transition-colors hover:bg-surface-muted hover:text-foreground"
+            >
+              <ExternalLink className="size-4 shrink-0" aria-hidden />
+              <span className="hidden sm:inline">
+                Diğer projelerim için tıklayın.
+              </span>
+            </a>
+          ) : null}
+
           {/*
             GEÇİCİ SOHBET.
 
