@@ -30,7 +30,8 @@
     "db:generate": "prisma generate",
     "db:push": "prisma db push",
     "db:migrate": "prisma migrate dev",
-    "db:studio": "prisma studio"
+    "db:studio": "prisma studio",
+    "test:safe-url": "tsx scripts/test-safe-url.mts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.115.0",

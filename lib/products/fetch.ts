@@ -19,6 +19,7 @@ import {
   isUsableCategorySlug,
 } from "./scrapers/akakce";
 import { inferTags, matchesCategory } from "./scrapers/parse";
+import { safeProductUrl } from "./scrapers/safe-url";
 import {
   activeScrapers,
   isScrapingEnabled,
@@ -180,11 +181,33 @@ const MIN_KEYWORD_KEEP_RATIO = 0.2;
 // Normalleştirme
 // ---------------------------------------------------------------------------
 
-/** Çekilmiş ham ürünü uygulama genelinde kullanılan tipe çevirir. */
+/**
+ * Çekilmiş ham ürünü uygulama genelinde kullanılan tipe çevirir.
+ *
+ * ADRESİ GÜVENLİ DEĞİLSE `null` DÖNER ve ürün havuza hiç girmez
+ * (bkz. `safeProductUrl`). Kontrolün BURADA olması bilinçli: her scraper'a
+ * ayrı ayrı konsaydı, yarın eklenecek bir kaynak onu sessizce atlayabilirdi.
+ * Burası ise dışarıdan gelen her ürünün geçmek ZORUNDA olduğu tek kapı.
+ */
 function normalize(
   scraped: ScrapedProduct,
   category: string,
-): CatalogProduct {
+): CatalogProduct | null {
+  const productUrl = safeProductUrl(scraped.productUrl, scraped.marketplace);
+
+  if (!productUrl) {
+    /**
+     * Sessiz düşürme YOK: bu satır ya bir scraper hatasını ya da kaynaktaki
+     * beklenmedik bir bağlantıyı gösteriyor. İkisini de logdan görebilmek
+     * gerekiyor; ürün sayısının sebepsiz azalması teşhisi en zor arıza türü.
+     */
+    console.warn(
+      `[normalize] Güvenli olmayan ürün adresi düşürüldü ` +
+        `(${scraped.marketplace}): ${String(scraped.productUrl).slice(0, 120)}`,
+    );
+    return null;
+  }
+
   return {
     externalId: scraped.externalId,
     marketplace: scraped.marketplace,
@@ -204,7 +227,8 @@ function normalize(
      */
     fetchedAt: new Date().toISOString(),
     imageUrl: scraped.imageUrl ?? `/products/${category}.svg`,
-    productUrl: scraped.productUrl,
+    // Doğrulanmış ve normalleştirilmiş hâli; ham değer değil.
+    productUrl,
     // Teknik özellikler ürün sayfasında; arama sonucundan güvenilir çıkarılamaz.
     specs: {},
     tags: inferTags(category, scraped.name),
@@ -689,7 +713,13 @@ async function buildPool(
         ? strict
         : scrapedAll.filter((scraped) => matchesCategory([], scraped.name));
 
-      const fresh = kept.map((scraped) => normalize(scraped, plan.key));
+      /**
+       * `filter(Boolean)` DEĞİL tip korumalı süzgeç: adresi güvenli olmayan
+       * ürünler `null` dönüyor ve havuza girmemeleri gerekiyor.
+       */
+      const fresh = kept
+        .map((scraped) => normalize(scraped, plan.key))
+        .filter((product): product is CatalogProduct => product !== null);
 
       /**
        * Süzgecin ne kadar elediği AYRICA loglanır. Yukarıdaki satır kaynağın
