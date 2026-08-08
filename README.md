@@ -634,6 +634,43 @@ sessiz olur:
 Son ikisi en tehlikelisi: uygulama açılır, her şey çalışıyor görünür, yalnızca
 giriş denemesi hata sayfasına düşer.
 
+### Adres düzeni: tanıtım sayfası ve sohbet ayrıldı
+
+| Adres | Ne | Kapı |
+| --- | --- | --- |
+| `/` | **Tanıtım sayfası** — herkese açık, statik | Yok |
+| `/sohbet` | Yeni sohbet | Kapının arkasında |
+| `/c/{id}` | Kayıtlı sohbet | Kapının arkasında |
+| `/login` | Onay + misafir/giriş çatalı | Kapının kendisi |
+
+Sohbet eskiden `/` adresindeydi ve **taşınmasının sebebi ölçülmüş bir arıza**:
+Google OAuth marka doğrulaması "ana sayfanız uygulamanın amacını açıklamıyor"
+ve "yapılandırdığınız ad ana sayfadaki adla eşleşmiyor" diyerek reddetti.
+Doğrulayıcının gördüğü şey **15 baytlık boş bir yönlendirme gövdesiydi**
+(ölçüldü 2026-08-09) — çünkü `/` giriş kapısına yönleniyordu.
+
+Aynı boşluk arama motorunda da vardı: dizine açık tek sayfa bir giriş duvarıydı
+ve toplam **761 karakter** metin taşıyordu. Tanıtım sayfasıyla bu 2.054
+karaktere çıktı ve sayfa **statik** üretiliyor, yani tarayıcı dolu HTML görüyor.
+
+Ölçülen davranış:
+
+| İstek | Çerezsiz (ziyaretçi/tarayıcı) | Kapıyı geçmiş |
+| --- | --- | --- |
+| `/` | 200 | 200 |
+| `/sohbet` | 307 → `/login` | 200 |
+| `/login` | 200 | 307 → `/sohbet` |
+
+Tanıtım sayfası **çereze göre değişmiyor**. "Kapıyı geçmişe farklı içerik
+göster" denenebilirdi ama sayfayı dinamikleştirir ve arama motoruna gösterilen
+içerikle ziyaretçinin gördüğünü ayırırdı. Düğme herkese aynı yere çıkıyor;
+kimin içeri gireceğine `middleware.ts` karar veriyor.
+
+Sayfadaki **sayılar koddan geliyor** — kota `TIER_LIMITS`'ten, saklama süresi
+`CHAT_RETENTION_DAYS`'ten, öneri aralığı `MIN/MAX_RECOMMENDATIONS`'tan. Elle
+yazılsaydı biri kotayı değiştirdiğinde tanıtım sayfası sessizce yalan söylemeye
+başlardı.
+
 ### Arama motorları
 
 `robots.txt` ([app/robots.ts](app/robots.ts)) ve `sitemap.xml`

@@ -91,7 +91,8 @@ export function LoginScreen({ initiallyApproved }: LoginScreenProps) {
      * Çerezler yazıldıktan SONRA gidiliyor: yönlendirmeyi sunucu yapıyor ve
      * çerezleri göremezse kullanıcıyı buraya geri gönderir.
      */
-    router.push("/");
+    // Hedef `/sohbet`: `/` artık tanıtım sayfası, kullanıcı ise sohbete geliyor.
+    router.push("/sohbet");
   };
 
   const handleSignIn = () => {

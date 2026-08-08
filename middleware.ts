@@ -68,9 +68,21 @@ import { GUEST_COOKIE, POLICY_COOKIE, canEnter } from "@/lib/auth/gate";
  * ---------------------------------------------------------------------------
  */
 
-/** Kapının arkasındaki adresler. */
+/**
+ * Kapının arkasındaki adresler.
+ *
+ * `/` ARTIK LİSTEDE DEĞİL. Eskiden oradaydı ve dışarıya kapalı bir ana sayfa
+ * iki yerden birden geri tepti: Google OAuth doğrulaması ana sayfanın
+ * uygulamayı anlatmasını istiyor, arama motoru da dizine alabileceği tek
+ * sayfayı bir giriş duvarı olarak görüyordu. Doğrulayıcının gördüğü şey 15
+ * baytlık boş bir yönlendirme gövdesiydi (ölçüldü 2026-08-09).
+ *
+ * Sohbet `/sohbet` adresine taşındı ve kapı onunla birlikte taşındı. Ana sayfa
+ * artık herkese açık bir tanıtım sayfası; onay hâlâ şart ama yalnızca sohbete
+ * girerken isteniyor — yani kullanıcı neyi onayladığını görmeden onaylamıyor.
+ */
 function isGatedPath(pathname: string): boolean {
-  return pathname === "/" || pathname.startsWith("/c/");
+  return pathname === "/sohbet" || pathname.startsWith("/c/");
 }
 
 /**
@@ -172,9 +184,13 @@ export async function middleware(request: NextRequest) {
   /**
    * Kapıyı geçmiş kullanıcı giriş ekranında ne işi olsun: `/login` adresini
    * elle yazan ya da geri tuşuyla dönen kullanıcı sohbete geri gönderilir.
+   *
+   * Hedef `/` DEĞİL `/sohbet`: ana sayfa artık tanıtım sayfası ve kapıyı çoktan
+   * geçmiş birini oraya göndermek, onu ürünü tanıtan bir metinle baş başa
+   * bırakıp asıl gitmek istediği yerden uzaklaştırmak olurdu.
    */
   if (pathname === "/login" && entered) {
-    return redirectTo("/", request, response);
+    return redirectTo("/sohbet", request, response);
   }
 
   return response;

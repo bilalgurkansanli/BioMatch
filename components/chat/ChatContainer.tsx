@@ -238,7 +238,8 @@ export function ChatContainer({
     (id: string | null, mode: "push" | "replace") => {
       if (!isSignedIn || isTemporary) return;
 
-      const path = id ? `/c/${id}` : "/";
+      // Kimliksiz sohbetin adresi `/` DEĞİL `/sohbet`; `/` artık tanıtım sayfası.
+      const path = id ? `/c/${id}` : "/sohbet";
       if (window.location.pathname === path) return;
 
       /**

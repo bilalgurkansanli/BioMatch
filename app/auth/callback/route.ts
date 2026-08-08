@@ -24,7 +24,12 @@ export async function GET(request: Request): Promise<Response> {
    * yollayabilir. Yalnızca `/` ile başlayan ve `//` ile başlamayan göreli
    * yollar kabul edilir.
    */
-  const requested = searchParams.get("next") ?? "/";
+  /**
+   * Varsayılan hedef `/` DEĞİL `/sohbet`. Google'dan yeni dönmüş bir kullanıcı
+   * girişi sohbet için yaptı; onu ana sayfadaki tanıtım metnine bırakmak,
+   * tamamladığı işin karşılığını vermemek olurdu.
+   */
+  const requested = searchParams.get("next") ?? "/sohbet";
   const next =
     requested.startsWith("/") && !requested.startsWith("//") ? requested : "/";
 

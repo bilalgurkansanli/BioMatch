@@ -51,6 +51,13 @@ export default function robots(): MetadataRoute.Robots {
       disallow: [
         "/api/",
         "/auth/",
+        /**
+         * `/sohbet` ve `/c/` — uygulamanın kendisi. İkisi de giriş kapısının
+         * arkasında, yani tarayıcının göreceği tek şey bir yönlendirme. Dizine
+         * girmelerinin bir karşılığı yok; ana sayfa artık ürünü anlatan
+         * içeriği taşıyor (bkz. app/page.tsx).
+         */
+        "/sohbet",
         "/c/",
         "/s/",
         "/embed",
