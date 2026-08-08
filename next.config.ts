@@ -62,6 +62,62 @@ const nextConfig: NextConfig = {
    */
   async headers() {
     return [
+      /**
+       * -----------------------------------------------------------------
+       * HER YOLA uygulanan güvenlik başlıkları
+       * -----------------------------------------------------------------
+       * Aşağıdaki çerçeveleme kuralları `/embed`i ayırıyor; bunlar ayırmıyor,
+       * `/embed` dahil her yerde geçerli. Ayrı bir blok olmalarının sebebi de
+       * bu: çerçeveleme kuralına eklenselerdi gömülü sayfa onlardan mahrum
+       * kalırdı — oysa gömülü sayfa üçüncü taraf sitelerde çalışan, en çok
+       * korunması gereken yol.
+       */
+      {
+        source: "/:path*",
+        headers: [
+          /**
+           * HSTS — tarayıcı bu siteye bir daha ASLA http ile bağlanmasın.
+           *
+           * `preload` BİLEREK YOK. O anahtar siteyi tarayıcıların gömülü
+           * listesine sokmak için bir başvuru şartı ve listeden çıkmak
+           * aylar sürüyor: alan adı ileride HTTPS'siz bir yere taşınırsa
+           * site, düzeltmesi elimizde olmayan bir süre boyunca açılmaz.
+           * İki yıllık `max-age` koruma için zaten yeterli.
+           */
+          {
+            key: "Strict-Transport-Security",
+            value: "max-age=63072000; includeSubDomains",
+          },
+          /**
+           * Tarayıcı, sunucunun bildirdiği içerik tipini TAHMİN ETMESİN.
+           *
+           * Tahmin açıkken, metin olarak sunulan bir yanıtı HTML sanıp
+           * çalıştırabiliyor. Bu uygulamada dışarıdan gelen veri (ürün
+           * başlıkları, mağaza adları) JSON içinde taşınıyor; tipin
+           * sabitlenmesi o yolu tamamen kapatıyor.
+           */
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          /**
+           * Dış bağlantılara TAM ADRES gitmesin — yalnızca alan adı.
+           *
+           * Ürün kartları kullanıcıyı pazaryerine gönderiyor. Bu başlık
+           * olmadan `Referer`, kullanıcının o an hangi sohbette olduğunu
+           * (`/c/{id}`) ya da hangi paylaşım anahtarını açtığını (`/s/{token}`)
+           * karşı tarafa bildirirdi. İkincisi doğrudan bir sızıntı: anahtar
+           * o sohbetin tek yetkilendirmesi.
+           */
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          /**
+           * Kullanılmayan cihaz izinleri kapalı. Uygulama kamera, mikrofon ya
+           * da konum istemiyor; kapalı tutmak, ileride eklenen bir üçüncü
+           * taraf betiğinin sessizce isteyebilmesini de engelliyor.
+           */
+          {
+            key: "Permissions-Policy",
+            value: "camera=(), microphone=(), geolocation=(), payment=()",
+          },
+        ],
+      },
       {
         /**
          * `/embed` dışındaki her yol.

@@ -235,7 +235,27 @@ export function ChatInput({
              * 35px).
              */
             "scrollbar-thin w-full max-h-40 resize-none bg-transparent px-2 py-1.5",
-            "text-sm leading-relaxed placeholder:text-muted focus:outline-none",
+            /**
+             * MOBİLDE 16px, MASAÜSTÜNDE 14px — bu bir tasarım tercihi değil,
+             * iOS Safari'nin bir davranışını kapatıyor.
+             *
+             * iOS, yazı boyutu 16 pikselin ALTINDA olan bir alana odaklanıldığında
+             * sayfayı otomatik olarak yakınlaştırıyor. Sonuç, sohbetin en sık
+             * yapılan hareketinde çirkin bir sıçrama: kullanıcı yazmak için
+             * dokunuyor, sayfa büyüyor, başlık ve ürün kartları ekrandan taşıyor
+             * ve geri uzaklaştırmak elle yapılması gereken bir iş oluyor.
+             *
+             * Yakınlaştırmayı `maximum-scale=1` ile kapatmak da mümkündü ve
+             * BİLEREK YAPILMADI: o ayar, sayfayı büyütmek İSTEYEN kullanıcıyı da
+             * engelliyor — az gören biri için erişilebilirliği doğrudan kırar.
+             * Yazı boyutunu eşiğin üstüne çıkarmak aynı sorunu kimseden bir şey
+             * götürmeden çözüyor.
+             *
+             * 14px masaüstünde korunuyor: orada böyle bir davranış yok ve
+             * arayüzün geri kalanıyla aynı ölçekte durması gerekiyor.
+             */
+            "text-base sm:text-sm",
+            "leading-relaxed placeholder:text-muted focus:outline-none",
             "disabled:cursor-not-allowed",
           )}
         />
@@ -262,7 +282,8 @@ export function ChatInput({
         disabled={!canSend}
         aria-label="Gönder"
         className={cn(
-          "flex size-9 shrink-0 items-center justify-center rounded-xl transition-colors",
+          // Mobilde 40px dokunma hedefi; masaüstünde eski ölçü (36px).
+          "flex size-10 shrink-0 items-center justify-center rounded-xl transition-colors sm:size-9",
           "bg-brand text-brand-foreground hover:bg-brand-hover",
           "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand",
           "disabled:cursor-not-allowed disabled:bg-surface-muted disabled:text-muted",

@@ -772,7 +772,20 @@ export function ChatContainer({
         orta ile kenarlar birbirine yaklaşıyor. Flex'te böyle bir durum
         yapısal olarak oluşamaz: sütunlar birbirini iter, üst üste binmez.
       */}
-      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border bg-surface/80 px-3 backdrop-blur-sm sm:px-4">
+      {/*
+        ÜST GÜVENLİ ALAN — çentik / durum çubuğu.
+
+        Yükseklik `h-14` DEĞİL `calc(3.5rem + env(...))`, çünkü kutu modeli
+        `border-box`: yalnızca `pt` eklemek başlığı yükseltmez, İÇİNİ ezerdi —
+        56 piksellik şeritte tema anahtarı (48px) ve düğmeler zaten sınırda.
+        Yükseklik de birlikte büyüyünce içerik eski ölçüsünü koruyor, şerit
+        yalnızca çentiğin altından başlıyor.
+
+        Tarayıcı sekmesinde bu değer çoğunlukla sıfır (üstteki alanı tarayıcının
+        kendi arayüzü kaplıyor); asıl karşılığını ana ekrana eklenmiş, tam ekran
+        çalışan sürümde veriyor (bkz. app/manifest.ts — `display: standalone`).
+      */}
+      <header className="flex h-[calc(3.5rem+env(safe-area-inset-top))] shrink-0 items-center gap-2 border-b border-border bg-surface/80 px-3 pt-[env(safe-area-inset-top)] backdrop-blur-sm sm:px-4">
         {/*
           `lg:ml-20` SÜTUNUN KENDİSİNDE, içindeki aşama göstergesinde değil —
           ve bu fark ölçülebilir. Sağ sütunda `lg:mr-20` var; o boşluk kaptan
@@ -789,7 +802,7 @@ export function ChatContainer({
             type="button"
             onClick={() => setSidebarOpen(true)}
             aria-label="Sohbetleri aç"
-            className="rounded-lg p-2 text-muted transition-colors hover:bg-surface-muted hover:text-foreground md:hidden"
+            className="flex size-10 items-center justify-center rounded-lg text-muted transition-colors hover:bg-surface-muted hover:text-foreground sm:size-9 md:hidden"
           >
             <PanelLeft className="size-4" aria-hidden />
           </button>
@@ -844,7 +857,13 @@ export function ChatContainer({
             rel="noopener noreferrer"
             title="Diğer projelerim için tıklayın."
             aria-label="Diğer projelerim için tıklayın."
-            className="flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium text-muted transition-colors hover:bg-surface-muted hover:text-foreground"
+            /**
+             * `min-h-10 min-w-10` YALNIZCA mobilde: parmakla dokunulan hedef
+             * 32 pikselde küçük kalıyordu. Masaüstünde imleç hassas olduğu için
+             * eski ölçüsüne dönüyor — orada 40 piksellik bir kutu, yanındaki
+             * düğmelerle aynı hizada durmayan iri bir leke olurdu.
+             */
+            className="flex min-h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium text-muted transition-colors hover:bg-surface-muted hover:text-foreground sm:min-h-0 sm:min-w-0"
           >
             <ExternalLink className="size-4 shrink-0" aria-hidden />
             <span className="hidden xl:inline">
@@ -892,7 +911,9 @@ export function ChatContainer({
                 : "Geçici Sohbet: geçmiş listende görünmez."
             }
             className={cn(
-              "flex items-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium transition-colors",
+              "flex items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium transition-colors",
+              // Dokunma hedefi mobilde 40px; masaüstünde eski ölçü.
+              "min-h-10 min-w-10 sm:min-h-0 sm:min-w-0",
               "disabled:cursor-not-allowed disabled:opacity-40",
               isTemporary
                 ? "bg-brand/10 text-brand"
@@ -918,7 +939,7 @@ export function ChatContainer({
             onClick={handleNewChat}
             aria-label="Yeni sohbet"
             title="Yeni sohbet"
-            className="rounded-lg p-2 text-muted transition-colors hover:bg-surface-muted hover:text-foreground md:hidden"
+            className="flex size-10 items-center justify-center rounded-lg text-muted transition-colors hover:bg-surface-muted hover:text-foreground sm:size-9 md:hidden"
           >
             <SquarePen className="size-4" aria-hidden />
           </button>
@@ -1133,7 +1154,20 @@ export function ChatContainer({
         kapatacak bir zemine de ihtiyaç duymuyor. Konumu yine sabit; yalnızca
         görsel kabuğu gitti.
       */}
-      <div className="shrink-0 px-4 pb-3 pt-2 sm:px-6">
+      {/*
+        ALT GÜVENLİ ALAN — iOS'un ev düğmesi çubuğu.
+
+        `viewport-fit=cover` (bkz. app/layout.tsx) sayfayı ekranın tamamına
+        yaydığı için en alttaki şerit artık bize ait; orayı yönetmezsek
+        iPhone'un yatay tutamacı doğrudan gönder düğmesinin ve sorumluluk
+        notunun ÜSTÜNE oturuyor.
+
+        `pb-3` KORUNUYOR, `env()` onun ÜSTÜNE ekleniyor: `calc()` olmadan
+        yazılsaydı tutamacı olmayan cihazlarda `env()` sıfır döner ve kutu
+        ekranın en dibine yapışırdı. Bu hâliyle her iki cihazda da doğru:
+        tutamaç varsa kadarınca iner, yoksa eski boşluk aynen kalır.
+      */}
+      <div className="shrink-0 px-4 pt-2 sm:px-6 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
         <div className="mx-auto w-full max-w-3xl">{inputBlock}</div>
       </div>
         </>

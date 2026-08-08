@@ -615,6 +615,25 @@ yazılan hiçbir şey üretime gitmez.
 ve RLS'i tamamen baypas eden bir anahtarın kullanılmadığı yerde durması sadece
 sızma yüzeyi. Daha önce tanımlandıysa barındırma ortamından da silin.
 
+### Alan adı: biomatch.bilalgurkansanli.com
+
+Adres **üç yerden birden** okunuyor ve hepsi tek kaynaktan gelir
+([lib/site.ts](lib/site.ts)): paylaşım bağlantıları, `robots.txt` + `sitemap.xml`
+ve meta veri tabanı (`metadataBase`).
+
+Alan adı bağlanırken **üç panelin üçü de** güncellenmeli; biri unutulursa arıza
+sessiz olur:
+
+| Yer | Ne yazılmalı | Unutulursa |
+| --- | --- | --- |
+| Vercel > Settings > Environment Variables | `NEXT_PUBLIC_SITE_URL=https://biomatch.bilalgurkansanli.com` | Paylaşım linkleri ve kanonik adres tahmine düşer |
+| Vercel > Domains + DNS (CNAME) | `biomatch` → Vercel | Site açılmaz |
+| Supabase > Authentication > URL Configuration | Site URL + Redirect URL olarak yeni adres | **Google girişi sessizce kırılır** |
+| Google Cloud Console > OAuth istemcisi | Authorized redirect URI: `https://biomatch.bilalgurkansanli.com/auth/callback` | **Google girişi sessizce kırılır** |
+
+Son ikisi en tehlikelisi: uygulama açılır, her şey çalışıyor görünür, yalnızca
+giriş denemesi hata sayfasına düşer.
+
 ### Arama motorları
 
 `robots.txt` ([app/robots.ts](app/robots.ts)) ve `sitemap.xml`
@@ -627,6 +646,44 @@ kendisini durduruyor ama yalnızca kurallara uyan tarayıcıyı bağlıyor; sayf
 tutuyor. Paylaşılan sohbetlerin dizine girmemesi
 [gizlilik politikasında kullanıcıya taahhüt edilmiş](lib/legal/policy.ts) bir
 davranış.
+
+### Paylaşım kartı, yapılandırılmış veri, ana ekrana ekleme
+
+| Ne | Nerede | Not |
+| --- | --- | --- |
+| Open Graph + X kartı | [app/layout.tsx](app/layout.tsx) | `og:image` elle yazılmıyor; Next dosya konvansiyonundan üretiyor |
+| Paylaşım görseli (1200×630) | [app/opengraph-image.tsx](app/opengraph-image.tsx) | Derlemede üretilir; **dış font/görsel çağrısı yok** |
+| Kanonik adres | `alternates.canonical` | `www`'lu/`www`'suz ve önizleme adreslerinin değeri bölmesini engeller |
+| JSON-LD | [components/seo/StructuredData.tsx](components/seo/StructuredData.tsx) | Yalnızca ana sayfada — dizine kapalı sayfalara işaret konmuyor |
+| Manifest | [app/manifest.ts](app/manifest.ts) | `display: standalone`, maskable ikon |
+
+**Uydurulmayan iki alan var ve bilerek yok.** `aggregateRating` (yıldız puanı)
+yazılmadı: toplanmış bir kullanıcı puanı yok ve olmayan bir sayıyı yazmak hem
+yanlış hem de Google'ın yaptırım sebebi. `SearchAction` da yok: o işaret sitede
+`?q=` biçiminde bir arama adresi olduğunu söyler, oysa burada arama bir adres
+değil bir sohbet turu — işaret konsaydı tarayıcı var olmayan bir adrese istek
+atardı.
+
+Paylaşım görseli neden üretiliyor: elle çizilmiş bir PNG her metin
+değişikliğinde yeniden çizim işi demek ve o iş çoğunlukla yapılmıyor — görsel,
+siteyle çelişen eski bir vaadi aylarca taşıyor.
+
+### Mobil
+
+Ölçülen ve düzeltilenler (375 px, gerçek DOM üzerinden):
+
+| Sorun | Etkisi | Çözüm |
+| --- | --- | --- |
+| Girdi yazısı 14 px | iOS, alana dokunulunca **sayfayı otomatik büyütüyordu** | Mobilde 16 px (`text-base sm:text-sm`) |
+| `viewport-fit` yok | Çentikli ekranda üst/alt şeritler boş kalıyordu | `viewportFit: "cover"` + `env(safe-area-inset-*)` |
+| Dokunma hedefleri 28–32 px | Parmakla ıskalanıyordu | Mobilde 40 px; masaüstünde eski ölçü |
+
+Yakınlaştırma **kapatılmadı** (`maximum-scale` yok): o ayar sayfayı büyütmek
+*isteyen* kullanıcıyı da engeller ve az gören biri için erişilebilirliği kırar.
+Otomatik büyütme sorunu yazı boyutuyla çözüldü — kimseden bir şey götürmeden.
+
+Masaüstü ölçüleri değişmedi: başlık 56 px, ortadaki bağlantı tam merkezde,
+girdi 14 px.
 
 ### Hata ekranları
 

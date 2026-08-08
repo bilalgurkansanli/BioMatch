@@ -32,7 +32,15 @@ export function QuickReplies({
           disabled={disabled}
           onClick={() => onSelect(option)}
           className={cn(
-            "rounded-full border border-border bg-surface px-3.5 py-1.5 text-xs font-medium",
+            /**
+             * Dokunma hedefi mobilde 40 piksel. Bunlar sohbetin en çok
+             * dokunulan öğeleri — kullanıcı yazmak yerine bunlara basarak
+             * ilerliyor — ve 30 pikselde parmakla ıskalanıyorlardı. Masaüstünde
+             * eski ölçü korunuyor: imleç hassas ve daha iri düğmeler satır
+             * aralığını gereksiz açardı.
+             */
+            "min-h-10 sm:min-h-0",
+            "flex items-center rounded-full border border-border bg-surface px-3.5 py-1.5 text-xs font-medium",
             "transition-colors hover:border-brand hover:text-brand",
             "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand",
             "disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-border disabled:hover:text-foreground",

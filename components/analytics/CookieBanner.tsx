@@ -83,7 +83,13 @@ export function CookieBanner() {
           <button
             type="button"
             onClick={() => decide("rejected")}
-            className="flex-1 rounded-lg border border-border px-3 py-2 text-xs font-medium transition-colors hover:bg-background sm:flex-none"
+            /**
+             * `min-h-10` mobilde: onay bandı ekranın en altında duruyor, yani
+             * başparmağın en zor isabet ettirdiği yerde. 34 piksellik bir
+             * düğmede yanlışlıkla "Kabul et"e basmak, kullanıcının vermediği
+             * bir onayı vermiş saymak olurdu — iki düğme de büyütüldü.
+             */
+            className="min-h-10 flex-1 rounded-lg border border-border px-3 py-2 text-xs font-medium transition-colors hover:bg-background sm:min-h-0 sm:flex-none"
           >
             Reddet
           </button>
@@ -91,7 +97,7 @@ export function CookieBanner() {
           <button
             type="button"
             onClick={() => decide("accepted")}
-            className="flex-1 rounded-lg bg-brand px-3 py-2 text-xs font-medium text-brand-foreground transition-colors hover:bg-brand-hover sm:flex-none"
+            className="min-h-10 flex-1 rounded-lg bg-brand px-3 py-2 text-xs font-medium text-brand-foreground transition-colors hover:bg-brand-hover sm:min-h-0 sm:flex-none"
           >
             Kabul et
           </button>
