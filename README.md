@@ -733,23 +733,38 @@ değil sitenin o anki hâlini ölçerdi.
 
 İkisi **birlikte** çalıştırılmaz, sırayla denenir. Sebep kredi ve süre: Akakçe
 zaten aynı ürünü satan tüm mağazaların en ucuzunu veriyor; yanına dört pazaryeri
-daha koymak aynı bilgiyi ikinci kez toplamak olurdu, üstelik her turu bu dört
-isteğin en yavaşı kadar uzatarak.
+daha koymak aynı bilgiyi ikinci kez toplamak olurdu, üstelik her turu bu
+isteklerin en yavaşı kadar uzatarak.
+
+**Yedek kümesi: Hepsiburada + Amazon TR.** Akakçe/Firecrawl yolu açıkken bu
+ikisi **hiç çağrılmaz**; yalnızca o yol kapandığında devreye girerler.
 
 Yedeğe düşme üç durumda olur ve üçü de otomatiktir:
 
 | Durum | Nasıl anlaşılır |
 | ----- | --------------- |
 | Firecrawl anahtarı tanımlı değil | `FIRECRAWL_API_KEY` boş |
-| Firecrawl kotası bitti | 402 sonrası o anahtar 6 saat kilitlenir |
+| Firecrawl kotası bitti | 402/429/401 sonrası o anahtar kilitlenir |
 | Akakçe üst üste sonuç döndürmedi | Devre kesici (3 başarısızlık → 10 dk) |
 
-Yedek yol **silinmedi**: Firecrawl kotası ay ortasında biterse uygulamanın ürün
-gösterebilmesinin tek yolu odur. Yedeği silmek, kotanın bittiği gün uygulamayı
-da bitirir.
+Üçüncüsü kaynağın **bot korumasına takıldığı** durumu da kapsıyor: anahtar
+sağlam ve kredi yerinde olabilir ama sayfa açılmıyorsa sonuç yine boş döner.
+Devre kesici 10 dakika sonra kapanınca Akakçe kendiliğinden birinci sıraya
+döner — yedekte kalıcı olarak takılı kalınmaz.
+
+**MediaMarkt ve Trendyol yedek kümesinde değil** ama kayıtlı kalıyorlar
+(`SCRAPERS`), yani koda dokunmadan geri açılabilirler. MediaMarkt ölçümde
+çalışıyor (24 ürün) ama yalnızca elektronik satıyor, yani kategorilerin
+çoğunda zaten boş dönüyor; yedeğin işi kapsamı çoğaltmak değil, kaynak
+düştüğünde ekranı boş bırakmamak. Trendyol devre dışı (her UA ile 403).
+
+Ölçülen yedek süreleri (2026-07-30, paralel gittikleri için tur en yavaşı kadar
+sürer): Hepsiburada 2,9 sn / 36 ürün, Amazon 5,3 sn / 45 ürün.
 
 Kaynak seçimi tek yerde: `activeScrapers()` —
 [lib/products/scrapers/index.ts](lib/products/scrapers/index.ts).
+`npm run test:sources` ile doğrulanır (ağ erişimi yok): Akakçe açıkken listede
+yalnızca o var, kapalıyken yalnızca Hepsiburada + Amazon.
 
 > Ürün linkleri Akakçe yolunda **Akakçe sayfasına** gider; oradan kullanıcı
 > mağazayı kendi seçer. Yedek yolda link doğrudan pazaryerine gider.

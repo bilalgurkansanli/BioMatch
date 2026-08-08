@@ -14,6 +14,7 @@
     "test:akakce": "tsx scripts/test-akakce.mts",
     "test:firecrawl": "tsx scripts/test-firecrawl.mts",
     "test:quota": "tsx scripts/test-quota.mts",
+    "test:sources": "tsx scripts/test-sources.mts",
     "test:category": "tsx scripts/test-category.mts",
     "test:score": "tsx scripts/test-score.mts",
     "test:filter": "tsx scripts/test-filter.mts",
