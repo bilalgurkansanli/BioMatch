@@ -112,7 +112,18 @@ export function LoginScreen({ initiallyApproved }: LoginScreenProps) {
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-background px-4 py-8">
       <div className="w-full max-w-md">
         <div className="flex flex-col items-center text-center">
-          <Logo size={56} />
+          {/*
+            Giriş ekranındaki logo başlıktakinden BELİRGİN olarak büyük (56 →
+            96). Sebep ikisinin farklı iş yapması: başlıktaki logo bir gezinme
+            işareti, burada ise kullanıcının siteyle ilk karşılaşması ve
+            ekranda onunla yarışan başka bir görsel yok.
+
+            96 üst sınıra yakın seçildi: altındaki içerik (başlık, açıklama,
+            onay, iki düğme, iki katman kartı ve bilgilendirme paragrafı)
+            mobilde zaten uzun. Daha büyük bir logo, kullanıcının karar
+            vereceği düğmeleri katlamanın altına iter.
+          */}
+          <Logo size={96} />
 
           <h1 className="mt-4 text-xl font-semibold">BioMatch</h1>
           <p className="mt-1.5 text-sm leading-relaxed text-muted">
