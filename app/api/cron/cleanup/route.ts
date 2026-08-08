@@ -4,11 +4,32 @@ import { purgeExpired } from "@/lib/chat/purge";
 
 /**
  * ---------------------------------------------------------------------------
- * GET /api/cron/cleanup — günlük bakım
+ * GET /api/cron/cleanup — düzenli bakım
  * ---------------------------------------------------------------------------
- * Vercel Cron tarafından günde bir çağrılır (bkz. vercel.json). Yaptığı iş
- * `purgeExpired` içinde anlatılıyor: eski sohbetleri ve süresi geçmiş ürün
- * önbelleğini siler, bu arada Supabase projesini uyanık tutar.
+ * Vercel Cron tarafından çağrılır (bkz. vercel.json). Yaptığı iş `purgeExpired`
+ * içinde anlatılıyor: eski sohbetleri ve süresi geçmiş ürün önbelleğini siler,
+ * bu arada Supabase projesini uyanık tutar.
+ *
+ * ---------------------------------------------------------------------------
+ * ZAMANLAMA: `0 3 * / 5 * *` — ve seçilme gerekçesi
+ * ---------------------------------------------------------------------------
+ * (Yukarıdaki ifade boşluksuz yazılır; buradaki boşluklar yalnızca blok
+ * yorumunun erken kapanmaması için.)
+ *
+ * Ayın 1, 6, 11, 16, 21, 26 ve 31'inde saat 03:00'te çalışır. Aralarda EN FAZLA
+ * 5 gün var ve bu şart: Supabase ücretsiz projeyi 7 gün hareketsiz kalırsa
+ * duraklatıyor. Duraklamış bir veritabanı, sohbetin ilk isteğinde zaman aşımı
+ * demek.
+ *
+ * Altı günlük aralık (`* / 6`) DENENMEDİ VE KULLANILMADI, çünkü ay sonunda
+ * tuzağı var: 25'inden sonraki çalışma bir sonraki ayın 1'ine düşüyor ve 31
+ * günlük aylarda arayı tam 7 güne çıkarıyor — yani tam eşiğe değiyor.
+ *
+ * BU AÇIKLAMA NEDEN BURADA, `vercel.json` İÇİNDE DEĞİL: bir dönem orada bir
+ * `comment` alanı olarak duruyordu ve Vercel dağıtımı REDDETTİ — `crons`
+ * şeması fazladan alan kabul etmiyor ("should NOT have additional property").
+ * JSON da yorum taşıyamadığı için gerekçenin tek durabileceği yer, o zamanlamayı
+ * uygulayan kodun yanı.
  *
  * GÜVENLİK: Vercel Cron istekleri `Authorization: Bearer $CRON_SECRET`
  * başlığıyla gelir. `CRON_SECRET` tanımlıysa başlık DOĞRULANIR — aksi hâlde

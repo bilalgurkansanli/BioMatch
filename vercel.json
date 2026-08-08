@@ -3,7 +3,6 @@
   "crons": [
     {
       "path": "/api/cron/cleanup",
-      "comment": "Ayın 1, 6, 11, 16, 21, 26'sında 03:00. Aralarda en fazla 5 gün var; Supabase'in 7 günlük duraklatma eşiğinin altında kalması şart. '*/6' kullanılmadı çünkü ay sonunda tuzağı var: 25'inden sonraki çalışma bir sonraki ayın 1'ine düşüyor ve 31 günlük aylarda arayı tam 7 güne çıkarıyor — yani eşiğe değiyor.",
       "schedule": "0 3 */5 * *"
     }
   ]
