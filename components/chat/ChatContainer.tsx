@@ -710,7 +710,31 @@ export function ChatContainer({
   );
 
   return (
-    <div className={cn("flex h-dvh", className)}>
+    /**
+     * KABUK AKIŞIN DIŞINDA (`fixed`), akışta duran bir `h-dvh` kutusu DEĞİL.
+     *
+     * Bildirilen hata: asistan düşünürken sayfanın kendisi aşağı
+     * kaydırılabiliyor ve altında koca bir boşluk açılıyor.
+     *
+     * Sebep, eski kurgunun kırılgan bir eşitliğe güvenmesiydi: kabuk akışın
+     * içinde `h-dvh` ile duruyordu, yani "belge tam olarak ekran kadar" olsun
+     * diye yüksekliğin ekranla BİREBİR eşleşmesi gerekiyordu. O eşitliği bozan
+     * her şey — tarayıcının dinamik araç çubuğu, yakınlaştırma oranındaki
+     * ondalık yuvarlama, yatay kaydırma çubuğunun açtığı yer — belgeyi bir
+     * miktar uzatıyor ve sayfa kaydırılabilir hâle geliyor. Mesaj listesi kendi
+     * içinde kaydığı için de kullanıcı, başlık ya da giriş alanı üzerinde
+     * tekerleği çevirdiğinde bu kez SAYFAYI kaydırıyor.
+     *
+     * `fixed inset-x-0 top-0` ile kabuk akıştan çıkıyor: gövdenin içinde
+     * yüksekliğe katkısı olan hiçbir öğe kalmıyor, dolayısıyla belge ekranı
+     * hiçbir koşulda aşamıyor. Yükseklik yine `h-dvh` — mobildeki dinamik
+     * araç çubuğu davranışı değişmesin diye bilerek korundu.
+     *
+     * Ortamımda hata yeniden üretilemedi (belge hiçbir ölçümde ekranı aşmadı);
+     * bu düzeltme sebebi tahmin etmek yerine BAĞIMLILIĞI kaldırıyor — kabuk
+     * artık ne kadar uzun olursa olsun sayfayı kaydırılabilir yapamaz.
+     */
+    <div className={cn("fixed inset-x-0 top-0 flex h-dvh", className)}>
       <ChatSidebar
         sessions={sessions}
         historyFailed={historyFailed}

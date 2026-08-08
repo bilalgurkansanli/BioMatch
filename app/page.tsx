@@ -139,29 +139,50 @@ export default function AnaSayfa() {
           menüsü kurmanın karşılığı yok — sayfa zaten tek ekran ve okunacak
           sıra yukarıdan aşağı.
         */}
-        <header className="sticky top-0 z-10 border-b border-border bg-background/80 backdrop-blur-sm">
-          <div className="mx-auto flex h-16 w-full max-w-5xl items-center justify-between px-5 sm:px-8">
-            <div className="flex items-center gap-2.5">
-              <Logo size={28} />
-              <span className="text-sm font-semibold">BioMatch</span>
+        <header className="sticky top-0 z-20 border-b border-border bg-background/80 backdrop-blur-sm">
+          <div className="mx-auto flex h-[4.5rem] w-full max-w-6xl items-center justify-between px-5 sm:px-8">
+            <div className="flex items-center gap-3">
+              <Logo size={32} />
+              <span className="text-base font-semibold">BioMatch</span>
             </div>
 
-            {/* `min-h-10`: parmakla dokunulan hedef 36 pikselde küçük kalıyordu. */}
+            {/*
+              TEK DÜĞME, İKİ İŞ: "Giriş Yap / Kayıt Ol".
+              Ayrı bir "kayıt ol" düğmesi yok çünkü ayrı bir kayıt AKIŞI da yok —
+              giriş Google ile yapılıyor ve hesabı olmayan kullanıcı aynı
+              düğmeden geçip hesabını orada oluşturuyor. İki düğme göstermek,
+              olmayan bir seçim sunmak olurdu.
+
+              Hedef `/login`: kapının kendisi. Kapıyı çoktan geçmiş biri
+              tıklarsa `middleware.ts` onu doğrudan `/sohbet`e gönderiyor, yani
+              düğme her iki durumda da doğru yere çıkıyor.
+            */}
             <Link
-              href="/sohbet"
-              className="flex min-h-10 items-center rounded-lg px-3 text-sm font-medium text-muted transition-colors hover:bg-surface-muted hover:text-foreground"
+              href="/login"
+              className="flex min-h-11 items-center rounded-xl bg-brand px-5 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
             >
-              Sohbete git
+              Giriş Yap / Kayıt Ol
             </Link>
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-5xl flex-1 px-5 sm:px-8">
-          {/* --- Giriş bölümü --- */}
-          <section className="flex flex-col items-center gap-6 py-16 text-center sm:py-24">
-            <Logo size={72} />
+        <main className="mx-auto w-full max-w-6xl flex-1 px-5 sm:px-8">
+          {/*
+            --- Giriş bölümü ---
+            `relative` + `hero-glow`: sohbet ekranının açılışında kullanılan
+            aynı ışıma (bkz. app/globals.css). Yeni bir efekt yazmak yerine var
+            olanı kullanmak, iki ekranın aynı ürüne ait görünmesini sağlıyor —
+            ve tema değiştiğinde ışıma da onunla birlikte değişiyor.
+          */}
+          <section className="relative flex flex-col items-center gap-7 py-20 text-center sm:py-28">
+            <div
+              className="hero-glow pointer-events-none absolute inset-x-0 -top-20 -z-10 h-[32rem]"
+              aria-hidden
+            />
 
-            <div className="flex max-w-2xl flex-col gap-4">
+            <Logo size={80} />
+
+            <div className="flex max-w-3xl flex-col gap-5">
               {/*
                 `h1` MARKANIN ADININ KENDİSİ — ve bu bir tasarım tercihi değil,
                 doğrulamanın şartı. Google'ın marka incelemesi "onay ekranındaki
@@ -173,15 +194,15 @@ export default function AnaSayfa() {
                 kalkınca ikisini de zayıf yapıyor. Ad başlıkta, vaat hemen
                 altında ve görsel olarak daha büyük durabiliyor.
               */}
-              <h1 className="text-4xl font-semibold tracking-tight sm:text-5xl">
+              <h1 className="text-5xl font-semibold tracking-tight sm:text-6xl">
                 BioMatch
               </h1>
 
-              <p className="text-xl font-medium leading-snug sm:text-2xl">
+              <p className="text-2xl font-medium leading-snug sm:text-3xl">
                 Ne aradığını anlat, en uygun ürünü bulayım.
               </p>
 
-              <p className="text-base leading-relaxed text-muted sm:text-lg">
+              <p className="text-lg leading-relaxed text-muted sm:text-xl">
                 BioMatch, yapay zeka destekli bir alışveriş asistanı. Sohbet
                 ederek ihtiyacını netleştirir, Türkiye&apos;deki mağazaların
                 fiyatlarını karşılaştırır ve fiyat/performans oranı en yüksek
@@ -192,40 +213,48 @@ export default function AnaSayfa() {
             <div className="flex flex-col items-center gap-3">
               <Link
                 href="/sohbet"
-                className="flex min-h-12 items-center gap-2 rounded-xl bg-brand px-6 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+                className="group flex min-h-14 items-center gap-2.5 rounded-xl bg-brand px-8 text-base font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
               >
                 Ücretsiz dene
-                <ArrowRight className="size-4" aria-hidden />
+                {/*
+                  Ok, imleç üzerindeyken bir tık ilerliyor. Süsleme değil bir
+                  işaret: düğmenin bir SONRAKİ adıma götürdüğünü, metni
+                  okumadan da anlatıyor.
+                */}
+                <ArrowRight
+                  className="size-5 transition-transform group-hover:translate-x-0.5"
+                  aria-hidden
+                />
               </Link>
 
-              <p className="text-xs text-muted">
+              <p className="text-sm text-muted">
                 Kayıt olmadan deneyebilirsin.
               </p>
             </div>
           </section>
 
           {/* --- Nasıl çalışır --- */}
-          <section className="border-t border-border py-14 sm:py-20">
-            <h2 className="text-xl font-semibold sm:text-2xl">Nasıl çalışır</h2>
+          <section className="border-t border-border py-16 sm:py-24">
+            <h2 className="text-2xl font-semibold sm:text-3xl">Nasıl çalışır</h2>
 
-            <ol className="mt-8 grid gap-6 sm:grid-cols-3">
+            <ol className="mt-10 grid gap-7 sm:grid-cols-3">
               {ADIMLAR.map((adim, sira) => (
                 <li
                   key={adim.baslik}
-                  className="flex flex-col gap-3 rounded-2xl border border-border bg-surface p-5"
+                  className="flex flex-col gap-3.5 rounded-2xl border border-border bg-surface p-6 transition-colors hover:border-brand/40"
                 >
                   <div className="flex items-center gap-3">
-                    <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-brand/10 text-brand">
-                      <adim.icon className="size-4" aria-hidden />
+                    <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-brand/10 text-brand">
+                      <adim.icon className="size-5" aria-hidden />
                     </span>
                     {/* Sıra numarası GÖRSEL değil anlamsal: liste zaten `ol`. */}
-                    <span className="text-xs font-medium text-muted">
+                    <span className="text-sm font-medium text-muted">
                       {sira + 1}. adım
                     </span>
                   </div>
 
-                  <h3 className="text-sm font-semibold">{adim.baslik}</h3>
-                  <p className="text-sm leading-relaxed text-muted">
+                  <h3 className="text-base font-semibold">{adim.baslik}</h3>
+                  <p className="text-base leading-relaxed text-muted">
                     {adim.metin}
                   </p>
                 </li>
@@ -234,20 +263,20 @@ export default function AnaSayfa() {
           </section>
 
           {/* --- Ne yapar --- */}
-          <section className="border-t border-border py-14 sm:py-20">
-            <h2 className="text-xl font-semibold sm:text-2xl">
+          <section className="border-t border-border py-16 sm:py-24">
+            <h2 className="text-2xl font-semibold sm:text-3xl">
               Sıradan bir arama kutusundan farkı
             </h2>
 
-            <div className="mt-8 grid gap-6 sm:grid-cols-3">
+            <div className="mt-10 grid gap-8 sm:grid-cols-3">
               {OZELLIKLER.map((ozellik) => (
-                <div key={ozellik.baslik} className="flex flex-col gap-3">
-                  <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-surface-muted text-foreground">
-                    <ozellik.icon className="size-4" aria-hidden />
+                <div key={ozellik.baslik} className="flex flex-col gap-3.5">
+                  <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-surface-muted text-foreground">
+                    <ozellik.icon className="size-5" aria-hidden />
                   </span>
 
-                  <h3 className="text-sm font-semibold">{ozellik.baslik}</h3>
-                  <p className="text-sm leading-relaxed text-muted">
+                  <h3 className="text-base font-semibold">{ozellik.baslik}</h3>
+                  <p className="text-base leading-relaxed text-muted">
                     {ozellik.metin}
                   </p>
                 </div>
@@ -256,27 +285,27 @@ export default function AnaSayfa() {
           </section>
 
           {/* --- Kullanım hakları --- */}
-          <section className="border-t border-border py-14 sm:py-20">
-            <h2 className="text-xl font-semibold sm:text-2xl">
+          <section className="border-t border-border py-16 sm:py-24">
+            <h2 className="text-2xl font-semibold sm:text-3xl">
               Ücretsiz, sınırları açık
             </h2>
 
-            <p className="mt-3 max-w-2xl text-sm leading-relaxed text-muted">
+            <p className="mt-4 max-w-2xl text-base leading-relaxed text-muted">
               Hizmet ücretsiz. Sınırlar, her aramanın gerçek bir maliyeti olduğu
               için var — gizli bir kısıt değil, baştan yazılı bir sayı.
             </p>
 
-            <div className="mt-8 grid gap-4 sm:grid-cols-2">
-              <div className="flex flex-col gap-2 rounded-2xl border border-border bg-surface p-5">
-                <h3 className="text-sm font-semibold">Kayıtsız</h3>
-                <p className="text-sm text-muted">
+            <div className="mt-10 grid gap-5 sm:grid-cols-2">
+              <div className="flex flex-col gap-2.5 rounded-2xl border border-border bg-surface p-6">
+                <h3 className="text-base font-semibold">Kayıtsız</h3>
+                <p className="text-base text-muted">
                   Toplam {GUEST.searches} ürün araması. Sohbet geçmişi tutulmaz.
                 </p>
               </div>
 
-              <div className="flex flex-col gap-2 rounded-2xl border border-brand/30 bg-brand/5 p-5">
-                <h3 className="text-sm font-semibold">Google ile giriş</h3>
-                <p className="text-sm text-muted">
+              <div className="flex flex-col gap-2.5 rounded-2xl border border-brand/30 bg-brand/5 p-6">
+                <h3 className="text-base font-semibold">Google ile giriş</h3>
+                <p className="text-base text-muted">
                   Günde {MEMBER.searches} ürün araması. Sohbetlerin kaydedilir ve{" "}
                   {CHAT_RETENTION_DAYS} gün sonra otomatik silinir.
                 </p>
@@ -292,14 +321,14 @@ export default function AnaSayfa() {
             uyarılar kullanım şartlarında da var; burada olmaları o metnin
             okunmadığı gerçeğine karşı bir önlem.
           */}
-          <section className="border-t border-border py-14 sm:py-20">
-            <div className="flex flex-col gap-4 rounded-2xl border border-border bg-surface p-6">
+          <section className="border-t border-border py-16 sm:py-24">
+            <div className="flex flex-col gap-5 rounded-2xl border border-border bg-surface p-7">
               <div className="flex items-center gap-3">
-                <TriangleAlert className="size-4 shrink-0 text-muted" aria-hidden />
-                <h2 className="text-sm font-semibold">Bilmen gerekenler</h2>
+                <TriangleAlert className="size-5 shrink-0 text-muted" aria-hidden />
+                <h2 className="text-base font-semibold">Bilmen gerekenler</h2>
               </div>
 
-              <ul className="flex flex-col gap-2.5 text-sm leading-relaxed text-muted">
+              <ul className="flex flex-col gap-3 text-base leading-relaxed text-muted">
                 <li>
                   Öneriler ve gerekçeler otomatik üretilir; hata yapabilir.
                   Kararı sen veriyorsun.
@@ -317,26 +346,29 @@ export default function AnaSayfa() {
           </section>
 
           {/* --- Kapanış --- */}
-          <section className="border-t border-border py-16 text-center sm:py-20">
-            <h2 className="text-xl font-semibold sm:text-2xl">
+          <section className="border-t border-border py-20 text-center sm:py-24">
+            <h2 className="text-2xl font-semibold sm:text-3xl">
               Bir şey arıyorsan, anlatarak başla.
             </h2>
 
             <Link
               href="/sohbet"
-              className="mx-auto mt-6 flex min-h-12 w-fit items-center gap-2 rounded-xl bg-brand px-6 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+              className="group mx-auto mt-8 flex min-h-14 w-fit items-center gap-2.5 rounded-xl bg-brand px-8 text-base font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
             >
               Sohbeti başlat
-              <ArrowRight className="size-4" aria-hidden />
+              <ArrowRight
+                className="size-5 transition-transform group-hover:translate-x-0.5"
+                aria-hidden
+              />
             </Link>
           </section>
         </main>
 
         <footer className="border-t border-border">
-          <div className="mx-auto flex w-full max-w-5xl flex-col gap-4 px-5 py-8 sm:flex-row sm:items-center sm:justify-between sm:px-8">
-            <div className="flex items-center gap-2.5">
-              <Logo size={20} />
-              <span className="text-xs text-muted">
+          <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-5 py-10 sm:flex-row sm:items-center sm:justify-between sm:px-8">
+            <div className="flex items-center gap-3">
+              <Logo size={22} />
+              <span className="text-sm text-muted">
                 BioMatch — yapay zeka destekli alışveriş asistanı
               </span>
             </div>
@@ -346,7 +378,7 @@ export default function AnaSayfa() {
               için eklenen yatay dolgu, metnin görsel olarak sağa kaymasına yol
               açmasın diye dışarı doğru geri alınıyor.
             */}
-            <nav className="-mx-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+            <nav className="-mx-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
               <Link
                 href="/gizlilik"
                 className="flex min-h-10 items-center rounded-lg px-2 text-muted transition-colors hover:text-foreground"
