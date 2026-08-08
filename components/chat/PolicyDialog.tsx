@@ -90,6 +90,27 @@ export function PolicyDialog({
                 </section>
               ))}
             </div>
+
+            {/*
+              KALICI ADRES — metnin sayfa hâline bağlantı.
+
+              Pencere onayın alındığı yer olarak kalıyor; bu bağlantı onun
+              yerine geçmiyor, yanına ekleniyor. Karşılığı iki şey: kullanıcı
+              metni yer imine koyabiliyor ya da paylaşabiliyor, ve sayfalar
+              öksüz kalmıyor — hiçbir yerden bağlantı verilmeyen bir sayfayı
+              arama motoru da zayıf sayar.
+
+              YENİ SEKMEDE açılıyor: aynı sekmede gitmek, kullanıcıyı tam da
+              onay vermek üzereyken giriş ekranından koparırdı.
+            */}
+            <a
+              href={policy.id === "privacy" ? "/gizlilik" : "/kosullar"}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-5 inline-block text-[11px] text-muted underline underline-offset-2 hover:text-foreground"
+            >
+              Bu metnin kalıcı adresi
+            </a>
           </div>
         </>
       ) : null}
