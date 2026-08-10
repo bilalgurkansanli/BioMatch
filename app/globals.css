@@ -196,10 +196,61 @@ body {
  * değişiminden bağımsız çalışıyor.
  */
 
-/* Mobil: çubuk çekmece olarak açılıyor, daima geniş. */
+/*
+ * Mobil: çubuk çekmece olarak açılıyor, daima geniş.
+ *
+ * ---------------------------------------------------------------------------
+ * GEÇİŞ BURADA TANIMLI — VE `transform` DA LİSTEDE OLMAK ZORUNDA
+ * ---------------------------------------------------------------------------
+ * Bu kural bir dönem yalnızca `transition: width 300ms ease-out` yazıyordu ve
+ * bu, ÇEKMECE ANİMASYONUNU SESSİZCE ÖLDÜRÜYORDU (yakalandı 2026-08-11):
+ *
+ *   • Bileşende `transition-[transform,width]` sınıfı vardı ve doğru görünüyordu.
+ *   • Ama `transition` bir KISAYOL: yazıldığı anda `transition-property` dahil
+ *     tüm alt özellikleri sıfırlıyor.
+ *   • Öznitelik seçicisi (`aside[data-sidebar]`) sınıftan daha özgül olduğu
+ *     için bu kural kazanıyordu; sonuçta `transition-property` yalnızca `width`
+ *     kalıyor ve `translate` geçişsiz uygulanıyordu.
+ *
+ * Belirti aldatıcıydı: çekmece açılıp kapanıyor, hiçbir hata çıkmıyor, sınıf
+ * DOM'da duruyor — yalnızca kayarak değil ANINDA beliriyordu. Dosyanın
+ * yukarısındaki not tam da bu özgüllük tuzağını anlatıyor; aynı tuzağa bir de
+ * `transition` üzerinden düşülmüş.
+ *
+ * ---------------------------------------------------------------------------
+ * EĞRİ VE SÜRELER
+ * ---------------------------------------------------------------------------
+ * `cubic-bezier(0.32, 0.72, 0, 1)`: hızlı başlayıp uzun bir yavaşlamayla
+ * duruyor. Panel "çarpıp durmak" yerine yerine oturuyor — çekmece gibi fiziksel
+ * bir metaforu olan yüzeyde göz bunu bekliyor.
+ *
+ * Açılış 340 ms, kapanış 220 ms — bilerek asimetrik. Açılış bir sunum:
+ * kullanıcı yeni yüzeyin nereden geldiğini görmeli. Kapanış ise verilmiş bir
+ * kararın sonucu; orada tek beklenti çabuk çekilmesi.
+ */
 aside[data-sidebar] {
   width: 18rem;
-  transition: width 300ms ease-out;
+  transition:
+    width 300ms cubic-bezier(0.32, 0.72, 0, 1),
+    transform 220ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+/* Açılırken daha uzun süre — gerekçesi yukarıda. */
+aside[data-sidebar][data-open="true"] {
+  transition:
+    width 300ms cubic-bezier(0.32, 0.72, 0, 1),
+    transform 340ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+/*
+ * Hareket azaltma tercihi açıkken çubuk anında yerini alıyor. Ekranı kaplayan
+ * büyük bir yüzeyin kayması, vestibüler duyarlılığı olan kullanıcı için
+ * rahatsız edici olabiliyor.
+ */
+@media (prefers-reduced-motion: reduce) {
+  aside[data-sidebar] {
+    transition: none;
+  }
 }
 
 /* Masaüstü: daraltma yalnızca burada anlamlı. */

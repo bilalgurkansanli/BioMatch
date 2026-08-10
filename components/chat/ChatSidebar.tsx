@@ -293,8 +293,13 @@ export function ChatSidebar({
         aria-hidden
         className={cn(
           "fixed inset-0 z-30 bg-black/60 backdrop-blur-[2px] md:hidden",
-          "transition-opacity duration-300",
-          isOpen ? "opacity-100" : "pointer-events-none opacity-0",
+          /**
+           * Karartma çubukla AYNI eğriyi ve AYNI süreyi kullanıyor. Farklı
+           * olsalardı ikisi ayrı ayrı hareket ediyormuş gibi görünür, tek bir
+           * yüzeyin açıldığı hissi kaybolurdu.
+           */
+          "transition-opacity ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
+          isOpen ? "opacity-100 duration-[340ms]" : "pointer-events-none opacity-0 duration-[220ms]",
         )}
       />
 
@@ -302,16 +307,39 @@ export function ChatSidebar({
         aria-label="Sohbetler"
         /** Masaüstü genişliği bu öznitelikten sürülüyor — bkz. globals.css. */
         data-sidebar={isCollapsed ? "collapsed" : "expanded"}
+        /**
+         * Açılış ve kapanış süreleri farklı ve geçiş CSS'te tanımlı; hangi
+         * sürenin geçerli olacağını bu öznitelik seçiyor (bkz. globals.css).
+         * Tailwind sınıfıyla yapılamıyor: oradaki kural öznitelik seçicisi
+         * tarafından eziliyor.
+         */
+        data-open={isOpen ? "true" : "false"}
         className={cn(
           "fixed inset-y-0 left-0 z-40 flex flex-col border-r border-border bg-surface",
           "md:static md:translate-x-0",
           /**
-           * İki AYRI geçiş: mobilde konum (`translate`), masaüstünde genişlik.
-           * `transition-[transform,width]` ikisini de kapsıyor; `duration-300`
-           * ve `ease-out` göze yumuşak gelen, beklemeye zorlamayan aralık.
+           * GEÇİŞ BURADA DEĞİL, `globals.css` İÇİNDE — ve bu bir tercih değil
+           * zorunluluk: oradaki `aside[data-sidebar]` kuralı öznitelik seçicisi
+           * olduğu için buraya yazılan her `transition-*` sınıfını eziyor.
+           * Bir dönem burada duruyorlardı ve hiçbir etkileri yoktu; çekmece
+           * kayarak değil anında beliriyordu (bkz. globals.css'teki not).
+           *
+           * Burada yalnızca KONUM kalıyor — o `transform` yazıyor ve eziliyor
+           * değil, geçişi CSS tarafındaki kural sürüyor.
            */
-          "transition-[transform,width] duration-300 ease-out",
           isOpen ? "translate-x-0" : "-translate-x-full",
+          /**
+           * GÖLGE YALNIZCA MOBİLDE VE YALNIZCA AÇIKKEN (`max-md:` + koşul).
+           *
+           * Mobilde çubuk içeriğin ÜSTÜNE biniyor; gölge o katman farkını
+           * gözle görünür kılıyor — karartma "arkada bir şey var" der, gölge
+           * "bu onun önünde" der. Masaüstünde çubuk akışın parçası, orada
+           * gölge yanlış bir derinlik iddiası olurdu.
+           *
+           * Kapalıyken de kaldırılıyor: ekran dışındaki bir panelin gölgesi
+           * kenardan sızabiliyor.
+           */
+          isOpen && "max-md:shadow-2xl max-md:shadow-black/40",
           /**
            * Mobilde daima tam genişlik; daraltma yalnızca masaüstü kavramı.
            *
