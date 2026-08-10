@@ -8,7 +8,6 @@ import {
   ChevronDown,
   Link2,
   Link2Off,
-  MessageSquarePlus,
   MoreVertical,
   PanelLeftClose,
   PanelLeftOpen,
@@ -151,7 +150,6 @@ export function ChatSidebar({
   onClose,
   onToggleCollapse,
   onOpenSettings,
-  onOpenFeedback,
   onRename,
   onTogglePin,
   onDelete,
@@ -817,23 +815,6 @@ export function ChatSidebar({
             </strong>
           </p>
         )}
-
-        {/*
-          --- Geri bildirim (YALNIZCA MOBİL) ---
-          Masaüstünde ekranın sağ altında yüzen bir düğme var; mobilde o düğme
-          giriş kutusunun üstüne bindiği için kaldırıldı ve tetikleyici buraya,
-          "Ayarlar"ın da durduğu yere taşındı.
-        */}
-        {onOpenFeedback && isSignedIn && !isCollapsed ? (
-          <button
-            type="button"
-            onClick={onOpenFeedback}
-            className="flex min-h-11 w-full items-center gap-2.5 border-t border-border px-3 text-left text-xs font-medium text-muted transition-colors hover:bg-surface-muted hover:text-foreground md:hidden"
-          >
-            <MessageSquarePlus className="size-4 shrink-0" aria-hidden />
-            Geri bildirim gönder
-          </button>
-        ) : null}
 
         {/* --- Hesap (en altta) --- */}
         <SidebarAccount

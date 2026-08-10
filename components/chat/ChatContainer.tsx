@@ -7,6 +7,7 @@ import {
   Eye,
   EyeOff,
   Lock,
+  MessageSquarePlus,
   PanelLeft,
   RotateCcw,
   SquarePen,
@@ -765,7 +766,6 @@ export function ChatContainer({
         onClose={() => setSidebarOpen(false)}
         onToggleCollapse={toggleCollapse}
         onOpenSettings={() => setSettingsOpen(true)}
-        onOpenFeedback={user ? () => setFeedbackOpen(true) : undefined}
         onRename={handleRenameSession}
         onTogglePin={handleTogglePinSession}
         onDelete={handleDeleteSession}
@@ -1000,9 +1000,43 @@ export function ChatContainer({
         </div>
       </header>
 
-      {/* Aşama göstergesi mobilde başlığa sığmıyor; kendi satırına iniyor. */}
-      <div className="flex justify-center border-b border-border bg-surface/40 px-3 py-1.5 md:hidden">
+      {/*
+        --- MOBİL AŞAMA ŞERİDİ ---
+        Aşama göstergesi başlığa sığmıyor, kendi satırına iniyor.
+
+        Hizalama ORTALI DEĞİL `justify-between`: şeridin sağ ucu artık boş
+        durmuyor, geri bildirim düğmesini taşıyor. Gösterge sola yaslandığında
+        okuma yönüyle de uyumlu — kullanıcı soldan sağa "Ürün → Öncelikler →
+        Tavsiye" diye ilerliyor.
+
+        GERİ BİLDİRİM NEDEN BURADA: daha önce ekranın sağ altında yüzen bir
+        daireydi ve ölçüldü — giriş kutusunun ve sağa hizalı son mesajın üstüne
+        biniyordu. Buraya taşındığında hiçbir şeyin üstünü kapatmıyor, kalıcı
+        olarak görünür kalıyor ve zaten var olan bir şeridin boş ucunu
+        değerlendiriyor. Masaüstünde yüzen düğme aynen duruyor (bkz.
+        FeedbackDialog); orada ekran geniş ve çakışma yok.
+      */}
+      <div className="flex items-center justify-between gap-2 border-b border-border bg-surface/40 px-3 py-1.5 md:hidden">
         <StageProgress current={stage} />
+
+        {/*
+          Yalnızca giriş yapmışken: geri bildirim formu hesaba bağlı çalışıyor
+          (bkz. FeedbackDialog — `isSignedIn` olmadan hiç çizilmiyor). Misafire
+          göstermek, gönderilemeyecek bir düğme göstermek olurdu.
+
+          `/embed`'de de yok: `showFeedback` orada kapalı.
+        */}
+        {showFeedback && user ? (
+          <button
+            type="button"
+            onClick={() => setFeedbackOpen(true)}
+            aria-label="Geri bildirim gönder"
+            title="Geri bildirim gönder"
+            className="flex size-9 shrink-0 items-center justify-center rounded-lg text-muted transition-colors hover:bg-surface-muted hover:text-foreground"
+          >
+            <MessageSquarePlus className="size-4" aria-hidden />
+          </button>
+        ) : null}
       </div>
 
       {isBootLoading ? (
