@@ -32,6 +32,12 @@ interface FeedbackDialogProps {
   isSignedIn: boolean;
   /** Hangi sohbetteyken yazıldığı — bağlam olarak gönderilir. */
   sessionId: string | null;
+  /**
+   * Dışarıdan kontrol. Verilirse bileşen kendi yüzen düğmesini ÇİZMEZ ve
+   * açılma kararını çağırana bırakır (mobilde tetikleyici kenar çubuğunda).
+   */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
 type Status =
@@ -40,8 +46,28 @@ type Status =
   | { kind: "sent"; remaining: number }
   | { kind: "error"; message: string };
 
-export function FeedbackDialog({ isSignedIn, sessionId }: FeedbackDialogProps) {
-  const [isOpen, setOpen] = useState(false);
+export function FeedbackDialog({
+  isSignedIn,
+  sessionId,
+  open,
+  onOpenChange,
+}: FeedbackDialogProps) {
+  /**
+   * KONTROLLÜ / KONTROLSÜZ İKİ KİP.
+   *
+   * `open` verilmezse bileşen durumu kendi tutar; verilirse dışarıdan sürülür.
+   * Yüzen düğme HER İKİ kipte de çiziliyor ama yalnızca `sm:` ve üstünde —
+   * mobilde tetikleyici kenar çubuğunda (bkz. ChatSidebar), yani aynı pencereyi
+   * iki farklı yerden açan iki tetikleyici var ve durumun tek olması gerekiyor.
+   */
+  const [icOpen, setIcOpen] = useState(false);
+  const kontrollu = open !== undefined;
+  const isOpen = kontrollu ? open : icOpen;
+
+  const setOpen = (deger: boolean) => {
+    if (kontrollu) onOpenChange?.(deger);
+    else setIcOpen(deger);
+  };
   const [message, setMessage] = useState("");
   const [status, setStatus] = useState<Status>({ kind: "idle" });
 
@@ -116,15 +142,24 @@ export function FeedbackDialog({ isSignedIn, sessionId }: FeedbackDialogProps) {
         `bottom` değeri yüksek: alt bar mobilde ekranın dibinde ve ikisi üst
         üste binseydi kullanıcı yazarken düğmeye basardı.
       */}
+      {/*
+        YÜZEN DÜĞME YALNIZCA MASAÜSTÜNDE (`hidden sm:flex`) ve yalnızca
+        kontrolsüz kipte.
+
+        Mobilde kaldırıldı: 44 piksellik daire, giriş kutusunun ve sağa hizalı
+        son kullanıcı mesajının üstüne biniyordu (ölçüldü — düğme ekranın
+        altından 96 px yukarıda, giriş kutusu ise 30-100 px aralığında).
+        Küçük bir ekranda sohbetin en canlı köşesini kapatan kalıcı bir katman,
+        yerini kenar çubuğundaki bir satıra bıraktı.
+      */}
       <button
         type="button"
         onClick={() => setOpen(true)}
         aria-label="Geri bildirim gönder"
         title="Geri bildirim gönder"
         className={cn(
-          "border-border bg-surface text-muted fixed bottom-24 right-4 z-40 flex size-11 items-center justify-center rounded-full border shadow-lg",
+          "border-border bg-surface text-muted fixed bottom-6 right-6 z-40 hidden size-11 items-center justify-center rounded-full border shadow-lg sm:flex",
           "hover:border-brand/50 hover:text-brand transition-all duration-200 hover:scale-105 active:scale-95",
-          "sm:bottom-6 sm:right-6",
         )}
       >
         <MessageSquarePlus className="size-5" aria-hidden />

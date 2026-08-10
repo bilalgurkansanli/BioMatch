@@ -8,6 +8,7 @@ import {
   ChevronDown,
   Link2,
   Link2Off,
+  MessageSquarePlus,
   MoreVertical,
   PanelLeftClose,
   PanelLeftOpen,
@@ -74,6 +75,13 @@ interface ChatSidebarProps {
   /** Masaüstü daraltmasını değiştirir. */
   onToggleCollapse: () => void;
   onOpenSettings: () => void;
+  /**
+   * Geri bildirim penceresini açar. YALNIZCA MOBİLDE çiziliyor: masaüstünde
+   * aynı işi ekranın sağ altındaki yüzen düğme görüyor (bkz. FeedbackDialog).
+   * Mobilde o düğme kaldırıldı çünkü giriş kutusunun ve son mesajın üstüne
+   * biniyordu.
+   */
+  onOpenFeedback?: () => void;
   /** Başlığı değiştirir. Hata fırlatırsa satırda gösterilir. */
   onRename: (id: string, title: string) => Promise<void>;
   onTogglePin: (id: string, isPinned: boolean) => Promise<void>;
@@ -143,6 +151,7 @@ export function ChatSidebar({
   onClose,
   onToggleCollapse,
   onOpenSettings,
+  onOpenFeedback,
   onRename,
   onTogglePin,
   onDelete,
@@ -753,7 +762,21 @@ export function ChatSidebar({
                         "absolute right-1 top-1.5 rounded-lg p-1.5 text-muted transition-opacity",
                         "hover:bg-surface-muted hover:text-foreground",
                         "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand",
-                        "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100",
+                        /**
+                         * MOBİLDE HER ZAMAN GÖRÜNÜR, masaüstünde `hover` ile.
+                         *
+                         * Eskiden yalnızca `group-hover/row` vardı ve dokunmatik
+                         * cihazda hover diye bir durum YOK: düğme görünmez
+                         * kalıyordu. Var olduğunu bilen kullanıcı körlemesine
+                         * dokunup açabiliyordu — yani düğme çalışıyordu ama
+                         * keşfedilemiyordu.
+                         *
+                         * Eşik `md:`: kenar çubuğunun çekmece olmaktan çıkıp
+                         * akışa girdiği genişlikle aynı. Altında parmak var,
+                         * üstünde imleç.
+                         */
+                        "opacity-100 md:opacity-0 md:group-hover/row:opacity-100",
+                        "focus-visible:opacity-100",
                         menu?.id === session.id && "opacity-100",
                       )}
                     >
@@ -794,6 +817,23 @@ export function ChatSidebar({
             </strong>
           </p>
         )}
+
+        {/*
+          --- Geri bildirim (YALNIZCA MOBİL) ---
+          Masaüstünde ekranın sağ altında yüzen bir düğme var; mobilde o düğme
+          giriş kutusunun üstüne bindiği için kaldırıldı ve tetikleyici buraya,
+          "Ayarlar"ın da durduğu yere taşındı.
+        */}
+        {onOpenFeedback && isSignedIn && !isCollapsed ? (
+          <button
+            type="button"
+            onClick={onOpenFeedback}
+            className="flex min-h-11 w-full items-center gap-2.5 border-t border-border px-3 text-left text-xs font-medium text-muted transition-colors hover:bg-surface-muted hover:text-foreground md:hidden"
+          >
+            <MessageSquarePlus className="size-4 shrink-0" aria-hidden />
+            Geri bildirim gönder
+          </button>
+        ) : null}
 
         {/* --- Hesap (en altta) --- */}
         <SidebarAccount

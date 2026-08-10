@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   AlertTriangle,
-  ExternalLink,
   Eye,
   EyeOff,
   Lock,
@@ -18,8 +17,10 @@ import { ChatSidebar } from "./ChatSidebar";
 import { IS_AUTH_CONFIGURED, useGoogleSignIn } from "./useGoogleSignIn";
 import { useSessionHistory } from "./useSessionHistory";
 import { FeedbackDialog } from "./FeedbackDialog";
+import { ProjectsLink } from "./ProjectsLink";
 import { SettingsDialog } from "./SettingsDialog";
 import { useSidebarCollapsed } from "./useSidebarCollapsed";
+import { useSwipeDrawer } from "./useSwipeDrawer";
 
 import { CinematicThemeSwitcher } from "@/components/ui/cinematic-theme-switcher";
 import { readChatStream } from "@/lib/chat/stream";
@@ -179,10 +180,27 @@ export function ChatContainer({
   /** Mobil çekmece. Masaüstünde kullanılmaz; orada çubuk akışın parçası. */
   const [isSidebarOpen, setSidebarOpen] = useState(false);
 
+  /**
+   * Çekmece parmakla da açılıp kapanıyor: sol kenardan sağa çekmek açar,
+   * çekmece üzerinde sola çekmek kapatır (bkz. useSwipeDrawer).
+   */
+  useSwipeDrawer({
+    isOpen: isSidebarOpen,
+    onOpen: () => setSidebarOpen(true),
+    onClose: () => setSidebarOpen(false),
+  });
+
   /** Masaüstü daraltması; tercih tarayıcıda saklanıyor. */
   const { isCollapsed, toggle: toggleCollapse } = useSidebarCollapsed();
 
   const [isSettingsOpen, setSettingsOpen] = useState(false);
+
+  /**
+   * Geri bildirim penceresi ChatContainer'da tutuluyor çünkü İKİ tetikleyicisi
+   * var: masaüstünde yüzen düğme, mobilde kenar çubuğundaki satır. Durum
+   * bileşenin içinde kalsaydı kenar çubuğu onu açamazdı.
+   */
+  const [isFeedbackOpen, setFeedbackOpen] = useState(false);
 
   /**
    * Geçici sohbet — oturum geçmiş listesinde görünmez.
@@ -747,6 +765,7 @@ export function ChatContainer({
         onClose={() => setSidebarOpen(false)}
         onToggleCollapse={toggleCollapse}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenFeedback={user ? () => setFeedbackOpen(true) : undefined}
         onRename={handleRenameSession}
         onTogglePin={handleTogglePinSession}
         onDelete={handleDeleteSession}
@@ -768,7 +787,12 @@ export function ChatContainer({
         gönderilemeyecek bir düğme göstermek anlamsız olurdu.
       */}
       {showFeedback ? (
-        <FeedbackDialog isSignedIn={user !== null} sessionId={sessionId} />
+        <FeedbackDialog
+          isSignedIn={user !== null}
+          sessionId={sessionId}
+          open={isFeedbackOpen}
+          onOpenChange={setFeedbackOpen}
+        />
       ) : null}
 
       {/* `min-w-0`: uzun ürün adları esnek sütunu taşırmasın. */}
@@ -875,27 +899,7 @@ export function ChatContainer({
           32 piksellik ikon kalıyor ve `title` ile `aria-label` ne olduğunu
           söylüyor.
         */}
-        {showProjectsLink ? (
-          <a
-            href={PROJECTS_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            title="Diğer projelerim için tıklayın."
-            aria-label="Diğer projelerim için tıklayın."
-            /**
-             * `min-h-10 min-w-10` YALNIZCA mobilde: parmakla dokunulan hedef
-             * 32 pikselde küçük kalıyordu. Masaüstünde imleç hassas olduğu için
-             * eski ölçüsüne dönüyor — orada 40 piksellik bir kutu, yanındaki
-             * düğmelerle aynı hizada durmayan iri bir leke olurdu.
-             */
-            className="flex min-h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium text-muted transition-colors hover:bg-surface-muted hover:text-foreground sm:min-h-0 sm:min-w-0"
-          >
-            <ExternalLink className="size-4 shrink-0" aria-hidden />
-            <span className="hidden xl:inline">
-              Diğer projelerim için tıklayın.
-            </span>
-          </a>
-        ) : null}
+        {showProjectsLink ? <ProjectsLink href={PROJECTS_URL} /> : null}
 
         {/*
           Eylem grubu sağ kenara YASLANMIYOR — geniş ekranda içeri çekiliyor.
