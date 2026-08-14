@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import {
@@ -23,11 +23,14 @@ import {
 import { ChatMark } from "@/components/brand/ChatMark";
 import { Logo } from "@/components/brand/Logo";
 import { CHAT_RETENTION_DAYS } from "@/lib/chat/retention";
+import type { UserTier } from "@/lib/chat/tier";
 import type { SessionSummary } from "@/lib/chat/session-store";
 import { cn } from "@/lib/utils";
 
 import type { AuthUser } from "./AuthButton";
+import { QuotaMeter } from "./QuotaMeter";
 import { SidebarAccount } from "./SidebarAccount";
+import { useDrawerDrag } from "./useDrawerDrag";
 
 /**
  * ---------------------------------------------------------------------------
@@ -71,9 +74,15 @@ interface ChatSidebarProps {
   onNew: () => void;
   /** Mobil çekmeceyi kapatır. */
   onClose: () => void;
+  /** Mobil çekmeceyi açar — sol kenardan sürükleme jesti için. */
+  onOpen?: () => void;
   /** Masaüstü daraltmasını değiştirir. */
   onToggleCollapse: () => void;
   onOpenSettings: () => void;
+  /** Kullanıcının katmanı — arama hakkı göstergesi için. */
+  tier: UserTier;
+  /** Sunucudan gelen güncel sayaç; ilk turdan önce null. */
+  quota?: { used: number; limit: number; window: "lifetime" | "daily" } | null;
   /**
    * Geri bildirim penceresini açar. YALNIZCA MOBİLDE çiziliyor: masaüstünde
    * aynı işi ekranın sağ altındaki yüzen düğme görüyor (bkz. FeedbackDialog).
@@ -148,8 +157,11 @@ export function ChatSidebar({
   onSelect,
   onNew,
   onClose,
+  onOpen,
   onToggleCollapse,
   onOpenSettings,
+  tier,
+  quota,
   onRename,
   onTogglePin,
   onDelete,
@@ -175,6 +187,14 @@ export function ChatSidebar({
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const menuRef = useRef<HTMLDivElement>(null);
+
+  /** Sürükleme jesti bu iki öğeye doğrudan stil yazıyor (bkz. useDrawerDrag). */
+  const asideRef = useRef<HTMLElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+
+  const ac = useCallback(() => onOpen?.(), [onOpen]);
+
+  useDrawerDrag({ asideRef, overlayRef, isOpen, onOpen: ac, onClose });
 
   /**
    * Menü DIŞARIYA tıklanınca, Escape'e basılınca ve liste kaydırılınca kapanır.
@@ -289,6 +309,7 @@ export function ChatSidebar({
         binmiyor, dolayısıyla karartılacak bir şey de yok.
       */}
       <div
+        ref={overlayRef}
         onClick={onClose}
         aria-hidden
         className={cn(
@@ -304,6 +325,7 @@ export function ChatSidebar({
       />
 
       <aside
+        ref={asideRef}
         aria-label="Sohbetler"
         /** Masaüstü genişliği bu öznitelikten sürülüyor — bkz. globals.css. */
         data-sidebar={isCollapsed ? "collapsed" : "expanded"}
@@ -831,6 +853,14 @@ export function ChatSidebar({
           taşımamalı.
         */}
         {!isCollapsed && !isHistoryOpen && <div className="flex-1" aria-hidden />}
+
+        {/*
+          --- Arama hakkı ---
+          Saklama notunun ÜSTÜNDE: ikisi de "hesabının durumu" bilgisi ama
+          kullanıcının sık baktığı sayı bu, o yüzden daha yukarıda.
+          Daraltılmış çubukta gizli — orada metin için yer yok.
+        */}
+        {!isCollapsed && <QuotaMeter tier={tier} quota={quota} />}
 
         {/* --- Saklama notu --- */}
         {!isCollapsed && (

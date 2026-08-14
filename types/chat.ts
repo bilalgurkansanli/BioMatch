@@ -166,6 +166,27 @@ export interface ChatResponseBody {
    */
   quotaExhausted?: boolean;
   /**
+   * Kullanıcının ARAMA hakkının güncel durumu — arayüz bunu ekranda gösteriyor.
+   *
+   * Neden yanıtla birlikte geliyor: kullanıcı hakkının bittiğini ancak duvara
+   * çarptığında öğreniyordu. Sayı sohbetin içinde görünürse, kaçıncı aramada
+   * olduğunu baştan biliyor ve giriş yapma kararını duvara çarpmadan verebiliyor.
+   *
+   * SINIRSIZ KATMANDA (yönetici) HİÇ GÖNDERİLMİYOR: `limit` orada `Infinity` ve
+   * JSON'a `null` olarak geçiyor — anlamsız bir sayıyı ekrana basmaktansa alanı
+   * boş bırakmak doğru. Sayaç zaten o katmanda hiç tutulmuyor
+   * (bkz. lib/chat/quota.ts).
+   *
+   * Ölçülemeyen durumda da yok: `DATABASE_URL` olmadan sayaç tutulamıyor ve
+   * uydurma bir "3/3" göstermek yanlış bilgi olurdu.
+   */
+  quota?: {
+    used: number;
+    limit: number;
+    /** Sayacın penceresi: ömürlük (misafir) ya da günlük (üye). */
+    window: "lifetime" | "daily";
+  };
+  /**
    * Bir sonraki mesaj kesin reddedilecekse true — arayüz yazma alanını kapatır.
    *
    * `quotaExhausted` ile farkı ZAMANLAMA: o, "bu mesaj reddedildi" demek;

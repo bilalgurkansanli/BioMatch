@@ -218,6 +218,22 @@ body {
  * `transition` üzerinden düşülmüş.
  *
  * ---------------------------------------------------------------------------
+ * GEÇİŞ `translate` ÜZERİNDE, `transform` ÜZERİNDE DEĞİL
+ * ---------------------------------------------------------------------------
+ * İlk düzeltmede `transform` yazılmıştı ve HÂLÂ ÇALIŞMIYORDU. Sebep Tailwind
+ * v4'ün `translate-x-*` yardımcılarını artık BAĞIMSIZ `translate` özelliğiyle
+ * üretmesi — eski sürümlerdeki `transform: translateX(...)` değil.
+ *
+ * Ölçümle yakalandı (2026-08-11): açık çubukta `getComputedStyle` `translate`
+ * için `0px`, `transform` için `none` döndürüyor. Yani geçiş hiç değişmeyen bir
+ * özelliği izliyordu.
+ *
+ * Aynı ayrım sürükleme kodunu da bağlıyor: orası da `style.translate` yazmak
+ * zorunda. `style.transform` yazıldığında ikisi ÜST ÜSTE BİNİYOR (ölçüldü:
+ * -288 sınıftan + -60 satır içinden = -348 piksel) çünkü bunlar iki farklı
+ * CSS özelliği ve tarayıcı ikisini de uyguluyor.
+ *
+ * ---------------------------------------------------------------------------
  * EĞRİ VE SÜRELER
  * ---------------------------------------------------------------------------
  * `cubic-bezier(0.32, 0.72, 0, 1)`: hızlı başlayıp uzun bir yavaşlamayla
@@ -232,14 +248,14 @@ aside[data-sidebar] {
   width: 18rem;
   transition:
     width 300ms cubic-bezier(0.32, 0.72, 0, 1),
-    transform 220ms cubic-bezier(0.32, 0.72, 0, 1);
+    translate 220ms cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 /* Açılırken daha uzun süre — gerekçesi yukarıda. */
 aside[data-sidebar][data-open="true"] {
   transition:
     width 300ms cubic-bezier(0.32, 0.72, 0, 1),
-    transform 340ms cubic-bezier(0.32, 0.72, 0, 1);
+    translate 340ms cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 /*

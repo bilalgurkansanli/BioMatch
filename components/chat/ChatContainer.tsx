@@ -21,7 +21,6 @@ import { FeedbackDialog } from "./FeedbackDialog";
 import { ProjectsLink } from "./ProjectsLink";
 import { SettingsDialog } from "./SettingsDialog";
 import { useSidebarCollapsed } from "./useSidebarCollapsed";
-import { useSwipeDrawer } from "./useSwipeDrawer";
 
 import { CinematicThemeSwitcher } from "@/components/ui/cinematic-theme-switcher";
 import { readChatStream } from "@/lib/chat/stream";
@@ -32,6 +31,7 @@ import type {
   ChatMessage,
   ChatProgressPhase,
   ChatRequestBody,
+  ChatResponseBody,
   ConversationStage,
 } from "@/types/chat";
 
@@ -182,17 +182,19 @@ export function ChatContainer({
   const [isSidebarOpen, setSidebarOpen] = useState(false);
 
   /**
-   * Çekmece parmakla da açılıp kapanıyor: sol kenardan sağa çekmek açar,
-   * çekmece üzerinde sola çekmek kapatır (bkz. useSwipeDrawer).
+   * Çekmece parmakla SÜRÜKLENEBİLİYOR — jest `ChatSidebar` içinde kuruluyor
+   * (bkz. useDrawerDrag), çünkü panele ve karartmaya doğrudan stil yazması
+   * gerekiyor ve o öğeler orada.
    */
-  useSwipeDrawer({
-    isOpen: isSidebarOpen,
-    onOpen: () => setSidebarOpen(true),
-    onClose: () => setSidebarOpen(false),
-  });
 
   /** Masaüstü daraltması; tercih tarayıcıda saklanıyor. */
   const { isCollapsed, toggle: toggleCollapse } = useSidebarCollapsed();
+
+  /**
+   * Sunucudan bildirilen arama hakkı. İlk turdan önce null — o ana kadar
+   * gösterge katmanın sınırını yazıyor (bkz. QuotaMeter).
+   */
+  const [quota, setQuota] = useState<ChatResponseBody["quota"] | null>(null);
 
   const [isSettingsOpen, setSettingsOpen] = useState(false);
 
@@ -356,6 +358,16 @@ export function ChatContainer({
          * eski bir sohbet açıldığında) onu geri açmamalı.
          */
         if (data.locked) setLocked(true);
+
+        /**
+         * Arama hakkı göstergesi güncelleniyor.
+         *
+         * `locked` gibi tek yönlü DEĞİL: sayaç hem artabilir hem (arıza
+         * iadesinde) azalabilir, o yüzden gelen değer olduğu gibi yazılıyor.
+         * Alan yoksa eski değer korunuyor — sınırsız katmanda ve sayaç
+         * ölçülemediğinde sunucu bu alanı hiç göndermiyor (bkz. types/chat.ts).
+         */
+        if (data.quota) setQuota(data.quota);
 
         /**
          * Oturumu geçmişe kaydet ve listeyi tazele.
@@ -764,8 +776,11 @@ export function ChatContainer({
         onSelect={(id) => void handleSelectSession(id)}
         onNew={handleNewChat}
         onClose={() => setSidebarOpen(false)}
+        onOpen={() => setSidebarOpen(true)}
         onToggleCollapse={toggleCollapse}
         onOpenSettings={() => setSettingsOpen(true)}
+        tier={tier}
+        quota={quota}
         onRename={handleRenameSession}
         onTogglePin={handleTogglePinSession}
         onDelete={handleDeleteSession}

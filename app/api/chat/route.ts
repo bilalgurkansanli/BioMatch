@@ -1201,6 +1201,24 @@ export async function POST(request: Request): Promise<Response> {
     const locked =
       isExhausted(quotaNow) && (state.plan === null || state.shownIds.length > 0);
 
+    /**
+     * Arama hakkının güncel durumu arayüze bildiriliyor.
+     *
+     * İKİ ŞART: sayaç gerçekten ölçülüyor olmalı (`enforced`) ve sınır SONLU
+     * olmalı. İkincisi yönetici katmanı için: orada `limit` `Infinity` ve
+     * JSON'a `null` olarak geçerdi — arayüzde "0 / null" gibi bir şey çıkardı.
+     */
+    const quotaBilgisi =
+      quotaNow.enforced && Number.isFinite(quotaNow.limit)
+        ? {
+            quota: {
+              used: quotaNow.used,
+              limit: quotaNow.limit,
+              window: limits.window,
+            },
+          }
+        : {};
+
     const body: ChatResponseBody = {
       sessionId: state.id,
       stage,
@@ -1208,6 +1226,7 @@ export async function POST(request: Request): Promise<Response> {
       // Yalnızca sorun varsa alan doldurulur; arayüz buna göre uyarı gösterir.
       ...(quotaExhausted ? { quotaExhausted: true } : {}),
       ...(locked ? { locked: true } : {}),
+      ...quotaBilgisi,
     };
 
     /**
