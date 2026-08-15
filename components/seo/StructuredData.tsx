@@ -1,3 +1,4 @@
+import { CONTACT } from "@/lib/legal/policy";
 import { siteUrl } from "@/lib/site";
 
 /**
@@ -83,6 +84,42 @@ export function StructuredData() {
         "@id": `${base}/#kisi`,
         name: YAZAR,
         url: "https://projects.bilalgurkansanli.com",
+        /**
+         * VARLIK ÇÖZÜMLEME — şemanın kanıtla desteklenen tek işlevi.
+         *
+         * `sameAs`, "bu Person düğümü şuradaki profillerle AYNI kişi" demek.
+         * Bir yanıt motoru "BioMatch'i kim yaptı" sorusunu ancak bu bağla
+         * çözebiliyor; bağ yokken elinde yalnızca bir isim dizisi oluyor ve
+         * aynı adı taşıyan başkalarından ayıramıyor.
+         *
+         * Alıntı sayısını artırmıyor — o beklentiyle eklenmedi. Yaptığı şey
+         * kimliği belirsizlikten çıkarmak.
+         *
+         * ADRESLER SAHİBİNDEN ALINDI VE DOĞRULANDI, uydurulmadı: GitHub profili
+         * API'den kontrol edildi (`login: bilalgurkansanli`, `name: Bilal Gürkan
+         * Şanlı` — yukarıdaki `YAZAR` ile birebir aynı). LinkedIn otomatik
+         * isteklere HTTP 999 döndürüyor; bu onun bot korumasının standart
+         * davranışı, kırık adres değil.
+         *
+         * Yeni bir profil ancak SAHİBİ verirse eklenir. Var olduğu tahmin
+         * edilen bir adres yazmak, şemanın tek işini — kimliği kesinleştirmeyi —
+         * bozardı.
+         */
+        sameAs: [
+          "https://github.com/bilalgurkansanli",
+          "https://www.linkedin.com/in/bilalgurkansanli",
+        ],
+        /**
+         * İletişim noktası. E-posta zaten `/gizlilik` sayfasında görünür HTML
+         * olarak duruyor (KVKK md. 11 başvuru adresi), yani burada tekrarlamak
+         * yeni bir maruziyet yaratmıyor — yalnızca makine okunur hâle getiriyor.
+         */
+        contactPoint: {
+          "@type": "ContactPoint",
+          email: CONTACT,
+          contactType: "customer support",
+          availableLanguage: "Turkish",
+        },
       },
       {
         "@type": "WebApplication",

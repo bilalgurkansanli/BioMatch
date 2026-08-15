@@ -520,11 +520,58 @@ export default function AnaSayfa() {
 
         <footer className="border-t border-border">
           <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-5 py-10 sm:flex-row sm:items-center sm:justify-between sm:px-8">
-            <div className="flex items-center gap-3">
-              <Logo size={22} />
-              <span className="text-sm text-muted">
-                BioMatch — yapay zeka destekli alışveriş asistanı
-              </span>
+            {/*
+              KİM YAPTI — görünür yazar bilgisi.
+
+              Sayfada yazarı gösteren hiçbir şey yoktu; yalnızca yapılandırılmış
+              veride bir `Person` düğümü vardı. Bir yanıt motoru "bunu kim
+              yaptı" sorusunu görünür metinden de doğrulayabilmeli — şemadaki
+              iddianın sayfada karşılığı yoksa iddia zayıf kalıyor.
+
+              Bağlantılar `rel="me"`: bu öznitelik "bu profil bana ait" demek ve
+              şemadaki `sameAs` ile aynı şeyi görünür katmanda söylüyor. İkisi
+              birbirini doğruluyor.
+
+              Yeni sekmede açılıyor ve `noopener noreferrer` taşıyor — sitenin
+              geri kalanındaki dış bağlantı kuralıyla aynı.
+            */}
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center gap-3">
+                <Logo size={22} />
+                <span className="text-sm text-muted">
+                  BioMatch — yapay zeka destekli alışveriş asistanı
+                </span>
+              </div>
+
+              <p className="text-xs text-muted">
+                Geliştiren:{" "}
+                <a
+                  href="https://projects.bilalgurkansanli.com"
+                  rel="me noopener noreferrer"
+                  target="_blank"
+                  className="underline underline-offset-2 hover:text-foreground"
+                >
+                  Bilal Gürkan Şanlı
+                </a>{" "}
+                ·{" "}
+                <a
+                  href="https://github.com/bilalgurkansanli"
+                  rel="me noopener noreferrer"
+                  target="_blank"
+                  className="underline underline-offset-2 hover:text-foreground"
+                >
+                  GitHub
+                </a>{" "}
+                ·{" "}
+                <a
+                  href="https://www.linkedin.com/in/bilalgurkansanli"
+                  rel="me noopener noreferrer"
+                  target="_blank"
+                  className="underline underline-offset-2 hover:text-foreground"
+                >
+                  LinkedIn
+                </a>
+              </p>
             </div>
 
             {/*
