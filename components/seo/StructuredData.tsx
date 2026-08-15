@@ -21,6 +21,29 @@ import { siteUrl } from "@/lib/site";
  * işaret konsaydı arama motoru var olmayan bir adrese istek atardı.
  *
  * ---------------------------------------------------------------------------
+ * RICH RESULTS TEST'TEKİ HATA BEKLENEN SONUÇTUR — "DÜZELTMEYİN"
+ * ---------------------------------------------------------------------------
+ * Google'ın `SoftwareApplication` zengin sonucu `aggregateRating` VEYA `review`
+ * alanını ŞART koşuyor. İkisi de bizde gerçek olmadığı için o zengin sonuç
+ * bilerek alınmıyor ve test aracı bunu eksik alan olarak raporluyor.
+ *
+ * Bu hata giderilecek bir arıza DEĞİL. Giderilmesinin tek yolu uydurma bir puan
+ * yazmak olurdu; o da Google'ın yapılandırılmış veri politikasına göre doğrudan
+ * yaptırım sebebi. Sayı gerçekten toplandığında alan eklenir, o güne kadar
+ * hata olduğu yerde kalır.
+ *
+ * ---------------------------------------------------------------------------
+ * FAQPage / HowTo / speakable NEDEN YOK
+ * ---------------------------------------------------------------------------
+ * Ana sayfada görünür bir SSS bölümü var (bkz. app/page.tsx) ama işaretlemesi
+ * YOK ve bu bilinçli: Google FAQ zengin sonuçlarını yetkili sağlık/kamu
+ * siteleriyle sınırladı, `HowTo`yu ise tamamen kaldırdı. Ölçülmüş çalışmalar
+ * bu işaretlemelerin yanıt motorlarında alıntı getirmediğini gösteriyor.
+ *
+ * Kazanç GÖRÜNÜR METİNDE. Karşılığı olmayan bir işaretleme eklemek yalnızca
+ * bakım borcu olurdu: SSS metni değiştiğinde iki yerin eşitlenmesi gerekirdi.
+ *
+ * ---------------------------------------------------------------------------
  * `price: "0"` — DOĞRU ama eksiksiz değil
  * ---------------------------------------------------------------------------
  * Uygulama ücretsiz; para alınmıyor. Kullanım hakkının sınırlı olması
@@ -75,18 +98,44 @@ export function StructuredData() {
         operatingSystem: "Web",
         browserRequirements: "JavaScript gerekir",
         inLanguage: "tr-TR",
+        /**
+         * Açıklama, `app/layout.tsx` içindeki cümlenin AYNISI. İki ayrı metin
+         * yazılsaydı yapılandırılmış veri ile meta açıklaması farklı şeyler
+         * söyler ve hangisinin doğru olduğu belirsiz kalırdı.
+         */
+        description:
+          "Sohbet ederek ihtiyacını anlatan, fiyat/performans oranını " +
+          "hesaplayan ve Türkiye'deki mağazaların fiyatlarını karşılaştırıp " +
+          "en uygun ürünleri öneren yapay zeka asistanı.",
+        /**
+         * Kapsam AÇIKÇA Türkiye. Fiyatlar TL, ürünler Türkiye'deki
+         * mağazalardan; bir yanıt motoru ürünü başka bir ülkedeki kullanıcıya
+         * önerirse ikisi de kaybeder.
+         */
+        countriesSupported: "TR",
         isPartOf: { "@id": `${base}/#website` },
         author: { "@id": `${base}/#kisi` },
         offers: {
           "@type": "Offer",
           price: "0",
           priceCurrency: "TRY",
+          availability: "https://schema.org/InStock",
         },
+        /**
+         * Liste ürünün GERÇEKTEN yaptıklarını sayıyor, anahtar kelime
+         * doldurmuyor. Her madde kodda bir karşılığa dayanıyor: netleştirici
+         * sorular (lib/chat/plan.ts), marka eleme ve yeniden listeleme
+         * (lib/chat/conversation.ts — `applyRefinement`), fiyat tazelik damgası
+         * (lib/products/cache.ts — `fetchedAt`).
+         */
         featureList: [
           "Sohbetle ihtiyaç belirleme",
+          "Kategoriye özel netleştirici sorular",
           "Fiyat/performans skoruna göre sıralama",
           "Mağaza fiyatlarını karşılaştırma",
           "Ürün karşılaştırma tablosu",
+          "Marka eleme ve yeniden listeleme",
+          "Fiyatın alındığı zamanın gösterilmesi",
         ],
       },
     ],

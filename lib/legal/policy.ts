@@ -62,6 +62,24 @@ import { TIER_LIMITS } from "@/lib/chat/tier";
 export const POLICY_VERSION = "1";
 
 /**
+ * Metnin son ESASLI değişiklik tarihi (ISO, `YYYY-AA-GG`).
+ *
+ * Sürümden ayrı tutuluyor çünkü iki farklı soruya cevap veriyorlar: sürüm
+ * "hangi metni onayladın", tarih "bu metin ne zaman yazıldı". Kullanıcı
+ * ikincisini soruyor, arama motoru da öyle.
+ *
+ * ELLE GÜNCELLENİR ve bu bilinçli. `new Date()` yazmak her derlemede yeni bir
+ * tarih üretirdi — içerik hiç değişmediği hâlde "az önce güncellendi" demek,
+ * arama motoruna söylenebilecek en işe yaramaz şeydir ve tazelik sinyalini
+ * değersizleştirir. Değer, git geçmişindeki gerçek tarihten alındı
+ * (`git log -1 -- lib/legal/policy.ts`).
+ *
+ * Metin esaslı biçimde değişirse: bu tarihi güncelle, `POLICY_VERSION`u
+ * artır ve `app/sitemap.ts` içindeki `lastModified` otomatik takip eder.
+ */
+export const POLICY_UPDATED = "2026-07-30";
+
+/**
  * Başvuru adresi. BOŞ olduğu sürece "Haklarınız" bölümünde adres gösterilmez.
  *
  * Boş bırakmak eksik; uydurmak yanlış. İkisi arasında eksik olan seçilmişti;

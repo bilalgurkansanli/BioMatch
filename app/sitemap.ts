@@ -1,5 +1,6 @@
 import type { MetadataRoute } from "next";
 
+import { POLICY_UPDATED } from "@/lib/legal/policy";
 import { siteUrl } from "@/lib/site";
 
 /**
@@ -35,17 +36,37 @@ export default function sitemap(): MetadataRoute.Sitemap {
 
   return [
     {
+      /**
+       * Ana sayfanın `lastModified`'ı BİLEREK YOK. Her derlemede tazelenen bir
+       * tarih, içerik değişmediği hâlde "güncellendi" demek olur ve tazelik
+       * sinyalini değersizleştirir. Gerçek bir tarih verilebilen sayfalarda
+       * (aşağıda) veriliyor.
+       */
       url: `${base}/`,
       changeFrequency: "weekly",
       priority: 1,
     },
     {
+      /**
+       * Skorlama yöntemi — sitedeki tek özgün teknik içerik ve rakiplerin
+       * hiçbirinde karşılığı yok. Önceliği ana sayfadan düşük, politika
+       * sayfalarından yüksek: aranan bir soruya cevap veriyor, hukuki bir
+       * gereklilik değil.
+       */
+      url: `${base}/skor`,
+      changeFrequency: "monthly",
+      priority: 0.6,
+    },
+    {
       url: `${base}/gizlilik`,
+      // GERÇEK tarih (bkz. lib/legal/policy.ts) — uydurulmuş tazelik değil.
+      lastModified: POLICY_UPDATED,
       changeFrequency: "yearly",
       priority: 0.3,
     },
     {
       url: `${base}/kosullar`,
+      lastModified: POLICY_UPDATED,
       changeFrequency: "yearly",
       priority: 0.3,
     },

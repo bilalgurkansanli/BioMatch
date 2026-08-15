@@ -70,6 +70,41 @@ export const metadata: Metadata = {
   alternates: { canonical: "/" },
 
   /**
+   * ---------------------------------------------------------------------------
+   * SNIPPET KONTROLLERİ — yanıt motorlarına açık izin
+   * ---------------------------------------------------------------------------
+   * Bu üç değer, Google'ın bir sayfayı AI Overviews ve zengin sonuçlarda ne
+   * kadar gösterebileceğini belirliyor. Yaygın yanlış inanışın aksine
+   * `Google-Extended` bunun kolu DEĞİL: o yalnızca modelin eğitimi/temellenmesi
+   * için; ÖZETTE ne kadar metin gösterilebileceğini `max-snippet` söylüyor.
+   *
+   * `max-snippet: -1`  — özet uzunluğuna sınır yok. Varsayılan davranışta
+   *                      Google kısa bir parça alıyor; sınırsız izin, cevabın
+   *                      tamamının alıntılanabilmesi demek.
+   * `max-image-preview: "large"` — TEK GERÇEK KAZANÇ. Varsayılan `standard`
+   *                      ve büyük görsel önizlemesi ancak açıkça istenince
+   *                      geliyor.
+   * `max-video-preview: -1` — video yok ama alan tamamlanıyor; ileride
+   *                      eklenirse ayrıca hatırlanması gereken bir şey kalmasın.
+   *
+   * SAYFA DÜZEYİ EZİYOR: `/login`, `/embed`, `/s/{token}` ve `/demo/*` kendi
+   * `robots: { index: false }` değerlerini taşıyor ve buradaki izin onları
+   * etkilemiyor. Yani "her şeye izin verdik" değil, "dizine açık olanlarda
+   * kısıtlama yok" demek.
+   */
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      "max-snippet": -1,
+      "max-image-preview": "large",
+      "max-video-preview": -1,
+    },
+  },
+
+  /**
    * AÇILIŞ GRAFİĞİ (Open Graph) — bağlantı paylaşıldığında görünen kart.
    *
    * WhatsApp, X, LinkedIn ve Slack bu etiketleri okuyor. Yokken paylaşılan

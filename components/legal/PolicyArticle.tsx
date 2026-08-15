@@ -1,7 +1,11 @@
 import Link from "next/link";
 
 import { Logo } from "@/components/brand/Logo";
-import { POLICY_VERSION, type PolicyDocument } from "@/lib/legal/policy";
+import {
+  POLICY_UPDATED,
+  POLICY_VERSION,
+  type PolicyDocument,
+} from "@/lib/legal/policy";
 
 /**
  * ---------------------------------------------------------------------------
@@ -56,7 +60,22 @@ export function PolicyArticle({ document: policy, other }: PolicyArticleProps) {
             Tarih YAZILMIYOR — elle güncellenen bir tarih, ilk unutulduğunda
             yalan söylemeye başlar.
           */}
-          <p className="text-xs text-muted">Sürüm {POLICY_VERSION}</p>
+          {/*
+            SÜRÜM VE TARİH BİRLİKTE. Sürüm "hangi metni onayladın" sorusunun,
+            tarih "bu metin ne zaman yazıldı" sorusunun cevabı. Tarih git
+            geçmişindeki gerçek değerden geliyor (bkz. POLICY_UPDATED); her
+            derlemede tazelenen bir tarih, tazelik sinyalini değersizleştirirdi.
+          */}
+          <p className="text-xs text-muted">
+            Sürüm {POLICY_VERSION} · Son güncelleme:{" "}
+            <time dateTime={POLICY_UPDATED}>
+              {new Date(POLICY_UPDATED).toLocaleDateString("tr-TR", {
+                day: "numeric",
+                month: "long",
+                year: "numeric",
+              })}
+            </time>
+          </p>
         </div>
       </header>
 

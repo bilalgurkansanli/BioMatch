@@ -13,12 +13,17 @@ import {
 
 import { Logo } from "@/components/brand/Logo";
 import { StructuredData } from "@/components/seo/StructuredData";
+import { PRODUCT_CACHE_TTL_MS } from "@/lib/products/cache";
+import { FAQ } from "@/lib/seo/faq";
 import { TIER_LIMITS } from "@/lib/chat/tier";
 import { CHAT_RETENTION_DAYS } from "@/lib/chat/retention";
 import {
   MAX_RECOMMENDATIONS,
   MIN_RECOMMENDATIONS,
 } from "@/lib/recommendation/score";
+
+/** Fiyat tazeliği saat cinsinden — sabitten okunuyor, elle yazılmıyor. */
+const ONBELLEK_SAATI = PRODUCT_CACHE_TTL_MS / (60 * 60 * 1000);
 
 /**
  * ---------------------------------------------------------------------------
@@ -202,11 +207,36 @@ export default function AnaSayfa() {
                 Ne aradığını anlat, en uygun ürünü bulayım.
               </p>
 
+              {/*
+                TANIM TEK CÜMLEDE VE KAPALI — bilinçli olarak uzun.
+
+                `h1` çıplak "BioMatch" kalmak zorunda: Google OAuth marka
+                doğrulaması, ana sayfadaki adın onay ekranındaki adla BİREBİR
+                eşleşmesini arıyor (bkz. dosya başındaki not). Ama "BioMatch"
+                tek başına biyoteknoloji ya da biyometri çağrıştırıyor; bir dil
+                modeli adı duyduğunda onu alışverişe yerleştiremiyor.
+
+                Bu yüzden markanın hemen yanında, adı ve kategoriyi AYNI cümlede
+                taşıyan kapalı bir tanım duruyor. Yanıt motorları "X nedir"
+                sorusuna cevap verirken bu kalıptaki cümleleri birebir taşıyor;
+                iki paragrafa bölünmüş bir tanım o taşımada parçalanıyordu.
+
+                Cümle ürünün gerçeğini söylüyor ve hiçbir vaat eklemiyor:
+                ücretsiz olduğu doğru (bkz. TIER_LIMITS — ödeme yok), sohbet
+                tabanlı olduğu doğru, sıralamanın fiyat/performans skoruyla
+                yapıldığı doğru (bkz. lib/recommendation/score.ts).
+              */}
               <p className="text-lg leading-relaxed text-muted sm:text-xl">
-                BioMatch, yapay zeka destekli bir alışveriş asistanı. Sohbet
-                ederek ihtiyacını netleştirir, Türkiye&apos;deki mağazaların
-                fiyatlarını karşılaştırır ve fiyat/performans oranı en yüksek
-                ürünleri sıralar.
+                BioMatch, Türkiye&apos;deki mağazaların fiyatlarını karşılaştırıp
+                ürünleri fiyat/performans skoruna göre sıralayan, sohbet tabanlı
+                ücretsiz bir yapay zeka alışveriş asistanıdır.
+              </p>
+
+              <p className="text-base leading-relaxed text-muted sm:text-lg">
+                Bir arama kutusu değil: ne aradığını yazarsın, ihtiyacını
+                netleştiren sorular sorar, sonra fiyat performans oranı en
+                yüksek {MIN_RECOMMENDATIONS}–{MAX_RECOMMENDATIONS} ürünü
+                gerekçesiyle birlikte listeler.
               </p>
             </div>
 
@@ -264,9 +294,37 @@ export default function AnaSayfa() {
 
           {/* --- Ne yapar --- */}
           <section className="border-t border-border py-16 sm:py-24">
+            {/*
+              BAŞLIK, SİTENİN EN İYİ AYRIM CÜMLESİ.
+
+              Eskiden başlık "Sıradan bir arama kutusundan farkı" idi ve asıl
+              ayırt edici cümle ("Sıralama en ucuza göre değil, ödediğinin
+              karşılığına göre") aşağıdaki kartın GÖVDE metninde saklıydı.
+              Yanıt motorları başlıkları alıntılıyor, kart metnini değil — en
+              iyi cümlenin en görünmez yerde durması ters bir tercihti.
+            */}
             <h2 className="text-2xl font-semibold sm:text-3xl">
-              Sıradan bir arama kutusundan farkı
+              Sıralama en ucuza göre değil, ödediğinin karşılığına göre
             </h2>
+
+            {/*
+              Yanına konan cümle KOD GERÇEĞİ: `lib/recommendation/score.ts`
+              içinde sponsorluk, öne çıkarma ya da ödemeye bağlı bir alan yok —
+              sıralama yalnızca hesaplanan bileşenlerden çıkıyor.
+
+              "Komisyon almıyorum" BİLEREK YAZILMIYOR: o bir iş modeli vaadi ve
+              yarın affiliate eklenirse sayfa sessizce yalan söylemeye başlar.
+              Aynı gerekçe uygulama içindeki metinde de uygulanmış
+              (bkz. lib/chat/conversation.ts).
+            */}
+            <p className="mt-4 max-w-3xl text-base leading-relaxed text-muted">
+              Sıralama fiyat, ürün nitelikleri ve satıcı güveni bileşenlerinden
+              hesaplanır; sponsorlu yerleşim yoktur. Hesabın nasıl yapıldığını{" "}
+              <Link href="/skor" className="text-brand hover:underline">
+                skorlama yöntemi sayfasında
+              </Link>{" "}
+              adım adım yazdık.
+            </p>
 
             <div className="mt-10 grid gap-8 sm:grid-cols-3">
               {OZELLIKLER.map((ozellik) => (
@@ -281,6 +339,58 @@ export default function AnaSayfa() {
                   </p>
                 </div>
               ))}
+            </div>
+          </section>
+
+          {/*
+            --- Veri kaynağı ---
+            Sayfada eskiden yalnızca "Türkiye'deki mağazalar" geçiyordu; somut,
+            alıntılanabilir hiçbir bilgi dışarı çıkmıyordu. Oysa bir yanıt
+            motoru "fiyatları nereden alıyor" sorusuna ancak yazılı olanı
+            söyleyebilir — yazmazsak ya uydurur ya da ürünü hiç anmaz.
+
+            Yeni bir ifşa değil: "Akakçe" adı kullanıcıya ürün kartında ve
+            pazaryeri rozetinde zaten gösteriliyor.
+
+            Trendyol'un şu an erişilemediği BİLEREK yazılmıyor: o bizim değil
+            karşı tarafın davranışı ve yarın değişebilir. Sayfaya yazılan her
+            cümle, değiştiğinde güncellenmesi gereken bir borçtur.
+          */}
+          <section className="border-t border-border py-16 sm:py-24">
+            <h2 className="text-2xl font-semibold sm:text-3xl">
+              Fiyatlar nereden geliyor?
+            </h2>
+
+            <div className="mt-6 flex max-w-3xl flex-col gap-4">
+              <p className="text-base leading-relaxed text-muted">
+                Fiyatlar Türkiye&apos;deki fiyat karşılaştırma ve pazaryeri
+                kaynaklarından canlı olarak çekilir. Birincil kaynak{" "}
+                <strong className="font-medium text-foreground">Akakçe</strong>
+                ; erişilemediğinde{" "}
+                <strong className="font-medium text-foreground">
+                  Hepsiburada
+                </strong>{" "}
+                ve{" "}
+                <strong className="font-medium text-foreground">
+                  Amazon TR
+                </strong>{" "}
+                yedek olarak devreye girer.
+              </p>
+
+              <p className="text-base leading-relaxed text-muted">
+                Sonuçlar en fazla {ONBELLEK_SAATI} saat önbellekte tutulur ve
+                her ürün kartında fiyatın ne zaman alındığı yazar. Akakçe puan
+                ve yorum yayımlamadığı için güven sinyali olarak{" "}
+                <strong className="font-medium text-foreground">
+                  ürünü kaç mağazanın sattığı
+                </strong>{" "}
+                kullanılır.
+              </p>
+
+              <p className="text-base leading-relaxed text-muted">
+                Bağlayıcı olan tek fiyat, satıcının sayfasında satın alma anında
+                gördüğün fiyattır.
+              </p>
             </div>
           </section>
 
@@ -342,6 +452,50 @@ export default function AnaSayfa() {
                   ödeme, teslimat ve garanti satıcının sorumluluğundadır.
                 </li>
               </ul>
+            </div>
+          </section>
+
+          {/*
+            --- Sık sorulan sorular ---
+            AEO açısından sayfanın en değerli bölümü. Sorular pazarlama diliyle
+            değil, kullanıcının yapay zekaya YAZDIĞI cümleyle kuruldu; bir yanıt
+            motoru soruyu kendi sorusuna benzediği için eşleştiriyor.
+
+            İŞARETLEME YOK ve bu bilinçli. `FAQPage` zengin sonucu Google
+            tarafından kaldırıldı (SSS zengin sonuçları yetkili sağlık/kamu
+            siteleriyle sınırlandı), `HowTo` da öyle. Ölçülmüş çalışmalar şema
+            eklemenin alıntı getirmediğini gösteriyor. Kazanç GÖRÜNÜR METİNDE;
+            karşılığı olmayan bir işaretleme eklemek yalnızca bakım borcu olurdu.
+
+            Her cevap KENDİ BAŞINA ayakta duruyor ve ilk cümlesi sorunun
+            doğrudan karşılığı — model paragrafı bağlamından kopararak alıyor.
+            Metin `lib/seo/faq.ts` içinde tek kaynakta ve sayılar sabitlerden
+            okunuyor.
+
+            `<details>` DEĞİL düz başlık+paragraf: katlanmış içeriği bazı
+            tarayıcılar düşük ağırlıkla değerlendiriyor ve burada gizlenecek bir
+            şey yok — sayfa zaten uzun okunmak için yazıldı.
+          */}
+          <section className="border-t border-border py-16 sm:py-24">
+            <h2 className="text-2xl font-semibold sm:text-3xl">
+              Sık sorulan sorular
+            </h2>
+
+            <div className="mt-10 flex flex-col gap-9">
+              {FAQ.map((giris) => (
+                <div key={giris.soru} className="flex max-w-3xl flex-col gap-3">
+                  <h3 className="text-lg font-semibold">{giris.soru}</h3>
+
+                  {giris.cevap.map((paragraf) => (
+                    <p
+                      key={paragraf.slice(0, 40)}
+                      className="text-base leading-relaxed text-muted"
+                    >
+                      {paragraf}
+                    </p>
+                  ))}
+                </div>
+              ))}
             </div>
           </section>
 

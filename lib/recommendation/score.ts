@@ -64,7 +64,12 @@ interface Weights {
  * Ağırlıklar her modda 1.0'a tamamlanır; böylece skor [0, 1] aralığında kalır.
  * Bütçe odağında fiyat, performans odağında kalite baskın olur.
  */
-const WEIGHTS: Record<PriorityMode, Weights> = {
+/**
+ * Ağırlıklar DIŞARI AÇIK: skorlama yöntemi sayfası (app/skor) bunları render
+ * ediyor. Sayfaya elle yazılsaydı, ağırlıklar değiştiğinde yayımlanmış açıklama
+ * sessizce yanlışa döner ve bunu kimse fark etmezdi.
+ */
+export const WEIGHTS: Record<PriorityMode, Weights> = {
   budget: { price: 0.55, quality: 0.3, confidence: 0.15 },
   balanced: { price: 0.35, quality: 0.45, confidence: 0.2 },
   performance: { price: 0.15, quality: 0.6, confidence: 0.25 },
@@ -84,7 +89,7 @@ const WEIGHTS: Record<PriorityMode, Weights> = {
  * model aynı piyasa onayını görmemiştir. Elimizdeki tek kalite göstergesi bu,
  * bu yüzden performans önceliğinde ağırlığı en yükseğe çıkar.
  */
-const WEIGHTS_WITHOUT_RATINGS: Record<PriorityMode, Weights> = {
+export const WEIGHTS_WITHOUT_RATINGS: Record<PriorityMode, Weights> = {
   budget: { price: 0.7, quality: 0, confidence: 0.3 },
   balanced: { price: 0.5, quality: 0, confidence: 0.5 },
   performance: { price: 0.25, quality: 0, confidence: 0.75 },
@@ -112,7 +117,7 @@ function trustSignal(products: CatalogProduct[]): (product: CatalogProduct) => n
  * koymamak için gerekli. m=50'de 50 yorumlu bir ürünün puanı %50 kendi
  * puanından, %50 küme ortalamasından oluşur.
  */
-const CONFIDENCE_THRESHOLD = 50;
+export const CONFIDENCE_THRESHOLD = 50;
 
 /** Skor dökümü — arayüzde ve gerekçe metninde kullanılır. */
 export interface ScoreBreakdown {
