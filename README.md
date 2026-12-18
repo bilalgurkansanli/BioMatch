@@ -1,5 +1,15 @@
 # BioMatch — Yapay Zeka Destekli E-Ticaret Asistanı
 
+> **Bu proje durduruldu (Aralık 2026).** Canlı servis kapatıldı; depo yalnızca
+> açık kaynak olarak, olduğu gibi duruyor. Bakım, güncelleme ve destek
+> yapılmıyor.
+>
+> Kod [MIT lisansıyla](LICENSE) serbestçe kullanılabilir. Kendi kurulumunuzda
+> dış servislerin hepsi isteğe bağlı: tanımlanmayan her anahtar kendi yedeğine
+> düşer (bkz. [Ortam değişkenleri](#ortam-değişkenleri)). Canlı pazaryeri
+> verisi çekmeden önce [Uyulan kurallar](#uyulan-kurallar) bölümündeki
+> kullanım şartları uyarısını okuyun.
+
 Sohbet tabanlı, interaktif bir fiyat/performans karşılaştırma platformu.
 Kullanıcı ne almak istediğini yazar; asistan doğru soruları sorarak ihtiyacı
 netleştirir, F/P skoruna göre sıralama yapar ve Türkiye'deki mağazaların
@@ -615,7 +625,7 @@ yazılan hiçbir şey üretime gitmez.
 ve RLS'i tamamen baypas eden bir anahtarın kullanılmadığı yerde durması sadece
 sızma yüzeyi. Daha önce tanımlandıysa barındırma ortamından da silin.
 
-### Alan adı: biomatch.bilalgurkansanli.com
+### Alan adı bağlama
 
 Adres **üç yerden birden** okunuyor ve hepsi tek kaynaktan gelir
 ([lib/site.ts](lib/site.ts)): paylaşım bağlantıları, `robots.txt` + `sitemap.xml`
@@ -626,10 +636,10 @@ sessiz olur:
 
 | Yer | Ne yazılmalı | Unutulursa |
 | --- | --- | --- |
-| Vercel > Settings > Environment Variables | `NEXT_PUBLIC_SITE_URL=https://biomatch.bilalgurkansanli.com` | Paylaşım linkleri ve kanonik adres tahmine düşer |
-| Vercel > Domains + DNS (CNAME) | `biomatch` → Vercel | Site açılmaz |
+| Vercel > Settings > Environment Variables | `NEXT_PUBLIC_SITE_URL=https://<alan-adınız>` | Paylaşım linkleri ve kanonik adres tahmine düşer |
+| Vercel > Domains + DNS (CNAME) | Alt alan adı → Vercel | Site açılmaz |
 | Supabase > Authentication > URL Configuration | Site URL + Redirect URL olarak yeni adres | **Google girişi sessizce kırılır** |
-| Google Cloud Console > OAuth istemcisi | Authorized redirect URI: `https://biomatch.bilalgurkansanli.com/auth/callback` | **Google girişi sessizce kırılır** |
+| Google Cloud Console > OAuth istemcisi | Authorized redirect URI: `https://<alan-adınız>/auth/callback` | **Google girişi sessizce kırılır** |
 
 Son ikisi en tehlikelisi: uygulama açılır, her şey çalışıyor görünür, yalnızca
 giriş denemesi hata sayfasına düşer.
@@ -1046,3 +1056,9 @@ varsayımı kayıyor ve tek gözlük üç ayrı ürün oluyordu. Karşılaştır
 Renk kelimeleri atılır (aynı ürünün beş rengi "5 farklı öneri" olmasın), ama
 sayılar korunur: "2 kişilik" ile "4 kişilik" kamp sandalyesini ayıran tek işaret
 o rakamdır.
+
+## Lisans
+
+[MIT](LICENSE) © 2026 Bilal Gürkan Şanlı. Yazılım "olduğu gibi" sunulur, hiçbir
+garanti verilmez. Pazaryerlerinden veri çekmenin kullanım şartları açısından
+sorumluluğu kodu çalıştıran kişiye aittir.
