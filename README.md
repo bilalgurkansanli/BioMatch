@@ -2,13 +2,17 @@
 
 > **Bu proje durduruldu (Aralık 2026).** Canlı servis kapatıldı; depo yalnızca
 > açık kaynak olarak, olduğu gibi duruyor. Bakım, güncelleme ve destek
-> yapılmıyor.
+> yapılmıyor; depo arşivlendiği için issue ve pull request açılamıyor.
 >
-> Kod [MIT lisansıyla](LICENSE) serbestçe kullanılabilir. Kendi kurulumunuzda
-> dış servislerin hepsi isteğe bağlı: tanımlanmayan her anahtar kendi yedeğine
-> düşer (bkz. [Ortam değişkenleri](#ortam-değişkenleri)). Canlı pazaryeri
-> verisi çekmeden önce [Uyulan kurallar](#uyulan-kurallar) bölümündeki
-> kullanım şartları uyarısını okuyun.
+> Kod [MIT lisansıyla](LICENSE) serbestçe kullanılabilir, çatallayıp
+> (fork) dilediğiniz gibi geliştirebilirsiniz. Hiçbir anahtar olmadan da
+> çalışır — bkz. [Hızlı Başlangıç](#hızlı-başlangıç).
+
+*English: BioMatch is a Turkish, chat-based shopping assistant (Next.js 16,
+Supabase, Claude/Gemini) that asks a few questions, scores products by
+price/performance and compares store prices. The project is discontinued and
+archived; the code is available under the MIT License and runs without any API
+keys using a built-in mock catalog. Documentation is in Turkish.*
 
 Sohbet tabanlı, interaktif bir fiyat/performans karşılaştırma platformu.
 Kullanıcı ne almak istediğini yazar; asistan doğru soruları sorarak ihtiyacı
@@ -32,6 +36,74 @@ gerçekten iyi ürün olduğuna göre 3–6 arasında değişir (bkz.
 | Ölçüm       | Microsoft Clarity (yalnızca kullanıcı onay verirse)         |
 | İkonlar     | lucide-react                                                |
 | Doğrulama   | zod                                                         |
+
+## Hızlı Başlangıç
+
+Gereken: Node.js 20+ ve npm.
+
+```bash
+git clone https://github.com/bilalgurkansanli/BioMatch.git
+cd BioMatch
+npm install
+npm run db:generate   # Prisma istemcisini üretir; veritabanı gerekmez
+npm run dev
+```
+
+Uygulama <http://localhost:3000> adresinde açılır.
+
+### Anahtarsız deneme
+
+**Hiçbir anahtar zorunlu değil.** `.env.local` hiç oluşturulmasa da uygulama
+derlenir, açılır ve ürün listesine kadar çalışır; her eksik servis kendi
+yedeğine düşer:
+
+| Tanımlanmazsa | Ne olur |
+| ------------- | ------- |
+| `DATABASE_URL` | Oturumlar bellekte tutulur; kota uygulanmaz |
+| `NEXT_PUBLIC_SUPABASE_URL` / `..._ANON_KEY` | Google girişi kapanır, herkes misafir |
+| `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` | Sohbet kural tabanlı yedekle sürer |
+| `FIRECRAWL_API_KEY` | Akakçe yerine pazaryeri scraper'ları, onlar da sonuç vermezse örnek katalog |
+
+Ağa hiç çıkmadan, yalnızca yerleşik örnek katalogla denemek için:
+
+```bash
+ENABLE_SCRAPING=false npm run dev          # bash
+$env:ENABLE_SCRAPING="false"; npm run dev  # PowerShell
+```
+
+> Bu değişken `false` yapılmazsa uygulama, anahtar olmasa bile pazaryeri
+> sitelerinden **canlı** veri çekmeyi dener. Bunu yapmadan önce
+> [Uyulan kurallar](#uyulan-kurallar) bölümündeki kullanım şartları uyarısını
+> okuyun.
+
+### Tam kurulum
+
+1. Ortam değişkenlerini hazırlayın — sihirbazla (`npm run setup:env`) ya da
+   elle: `.env.example` dosyasını `.env.local` olarak kopyalayıp doldurun.
+   Kopyalanan dosyadaki yer tutucular (`<PROJE_REF>`, `<SIFRE>`) boş değer
+   sayılmaz; kullanmayacağınız satırları silin ya da boşaltın.
+2. Veritabanı şemasını kurun: [Veritabanı › Kurulum](#kurulum).
+3. Her değişkenin ne işe yaradığı ve yokluğunda ne olduğu:
+   [Ortam değişkenleri](#ortam-değişkenleri).
+
+`.env*` dosyaları `.gitignore` içindedir (yalnızca `.env.example` hariç);
+gerçek anahtarlarınızı commit etmeyin.
+
+### Kendi adınıza yayına alacaksanız
+
+Şu yerler bu projenin sahibine ait bilgiler taşıyor; kendinizinkiyle
+değiştirin:
+
+| Dosya | Ne var |
+| ----- | ------ |
+| [lib/legal/policy.ts](lib/legal/policy.ts) | `CONTACT` (KVKK başvuru adresi) ve politika metni |
+| [components/seo/StructuredData.tsx](components/seo/StructuredData.tsx) | Yazar adı ve profil bağlantıları (JSON-LD) |
+| [app/page.tsx](app/page.tsx) | Tanıtım sayfasındaki "Geliştiren" satırı |
+| [components/chat/ChatContainer.tsx](components/chat/ChatContainer.tsx) | `PROJECTS_URL` bağlantısı |
+| [public/brand/](public/brand/) | Logo dosyaları |
+
+Gizlilik politikası ve kullanım şartları bu servis için yazıldı; kendi
+dağıtımınızda geçerli olup olmadıkları sizin sorumluluğunuzdadır.
 
 ## Klasör Yapısı
 
@@ -579,28 +651,6 @@ Her iki durumda da ardından sırayla:
 - **Prisma RLS'i baypas eder** (`postgres` rolü). Sunucu tarafındaki her sorguda
   yetkilendirmeyi kodda yapın; RLS ikinci savunma hattıdır.
 
-## Kurulum
-
-1. Bağımlılıkları yükleyin (proje oluşturulurken zaten yüklendi):
-
-   ```bash
-   npm install
-   ```
-
-2. Ortam değişkenlerini hazırlayın (PowerShell):
-
-   ```bash
-   Copy-Item .env.example .env.local
-   ```
-
-3. Geliştirme sunucusunu başlatın:
-
-   ```bash
-   npm run dev
-   ```
-
-   Uygulama <http://localhost:3000> adresinde çalışır.
-
 ## Üretime Çıkış
 
 ### Ortam değişkenleri
@@ -750,7 +800,7 @@ bulmaya yarayan `digest` imzası yazılıyor.
 middleware'de: `public/embed-demo.html` bir sayfa değil statik bir dosya, içine
 kod konamıyor ve kuralın ikiye bölünmesi gerekirdi.
 
-## Yol Haritası
+## Geliştirme Geçmişi
 
 - [x] **Adım 1** — Next.js iskeleti, klasör yapısı, tema ve temel yardımcılar
 - [x] **Adım 2** — Prisma şeması, Supabase Auth senkronizasyonu ve RLS politikaları
@@ -759,6 +809,9 @@ kod konamıyor ve kuralın ikiye bölünmesi gerekirdi.
 - [x] **Adım 5** — Tavsiye sonrası sohbet, havuz derinleştirme, tekilleştirme
 - [x] **Adım 6** — Kullanım kotası, siteye gömme
 - [x] **Adım 7** — Google girişi, açılış ekranı, katman sınırları, çerez onayı
+- [x] **Adım 8–28** — Ayrıntılar commit geçmişinde (`git log`)
+- [x] **Proje durduruldu (Aralık 2026)** — Canlı servis kapatıldı, depo MIT
+  lisansıyla açık kaynak olarak arşivlendi
 
 ### Akakçe kategori yolu — cevapların gerçekten uygulanması
 

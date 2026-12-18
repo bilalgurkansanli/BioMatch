@@ -25,7 +25,17 @@ export default defineConfig({
     path: "prisma/migrations",
   },
 
-  datasource: {
+  /**
+   * DIRECT_URL YOKSA datasource HİÇ KURULMAZ. `prisma generate` veritabanına
+   * bağlanmaz ve datasource istemez; ama `env("DIRECT_URL")` değişken yokken
+   * yapılandırma dosyasının KENDİSİNİ yüklenemez kılıyordu. Sonuç: veritabanı
+   * olmadan klonlayan biri `npm run build`'i (prisma generate && next build)
+   * hiç geçemiyordu — oysa uygulama veritabanısız çalışacak şekilde yazıldı.
+   *
+   * `db push` / `migrate` / `studio` yine DIRECT_URL ister; değişken yoksa
+   * Prisma'nın kendisi "datasource gerekli" hatasıyla durur.
+   */
+  datasource: process.env.DIRECT_URL ? {
     /**
      * DİKKAT: Bu URL yalnızca Prisma CLI tarafından kullanılır
      * (`db push`, `migrate`, `studio`). Uygulamanın çalışma anındaki bağlantısı
@@ -40,5 +50,5 @@ export default defineConfig({
      * "CLI url'i" ile "adapter connection string'i" arasında yapılıyor.
      */
     url: env("DIRECT_URL"),
-  },
+  } : undefined,
 });
